@@ -7,7 +7,10 @@
 (() => {
   const creds = navigator.credentials;
   if (!creds || !window.PublicKeyCredential || creds.__cryptnox) return;
-  const orig = { create: creds.create.bind(creds), get: creds.get.bind(creds) };
+  // Browser's own implementation, and whatever sits under us (the browser's,
+  // or a password manager's wrapper installed before or after this script).
+  const native = { create: CredentialsContainer.prototype.create, get: CredentialsContainer.prototype.get };
+  const inner = { create: creds.create, get: creds.get };
 
   const u8 = x => x instanceof ArrayBuffer ? new Uint8Array(x) : new Uint8Array(x.buffer, x.byteOffset, x.byteLength);
   const b64u = x => { let s = ''; for (const c of u8(x)) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -89,7 +92,30 @@
     return credential(kind, res);
   }
 
-  creds.create = async function create(options) { return (await route('create', options)) || orig.create(options); };
-  creds.get = async function get(options) { return (await route('get', options)) || orig.get(options); };
+  // Requests already offered to the card, keyed by their challenge buffer. A
+  // password manager that wrapped us typically calls back into the function
+  // it saved (ours) when it passes; those go straight to the browser.
+  const offered = new WeakSet();
+  const challengeKey = o => { const c = o && o.publicKey && o.publicKey.challenge; return c && typeof c === 'object' ? (c.buffer || c) : null; };
+
+  const wrappers = {};
+  for (const kind of ['create', 'get']) {
+    wrappers[kind] = { async [kind](options) {
+      const k = challengeKey(options);
+      if (k && offered.has(k)) return native[kind].call(creds, options);
+      const mine = await route(kind, options);
+      if (mine) return mine;
+      if (k) offered.add(k);
+      return inner[kind].call(creds, options);
+    } }[kind];
+    // Stay the outer layer: if another extension (1Password, Bitwarden, …)
+    // assigns its own create/get after us, keep it as the inner fallback, so
+    // the card is offered first and "Use another method" reaches it.
+    Object.defineProperty(creds, kind, {
+      configurable: true, enumerable: true,
+      get: () => wrappers[kind],
+      set: f => { if (typeof f === 'function' && f !== wrappers[kind]) inner[kind] = f; },
+    });
+  }
   Object.defineProperty(creds, '__cryptnox', { value: true });
 })();

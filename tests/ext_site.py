@@ -27,6 +27,15 @@ pre{background:#8881;padding:10px;white-space:pre-wrap;word-break:break-all}</st
 <button id="reg">Register a security key</button><button id="login">Sign in</button>
 <pre id="out">ready</pre>
 <script>
+// ?pm=1: act like a password manager that wraps navigator.credentials after
+// the Cryptnox extension, saving the previous functions as _create/_get and
+// calling back into them when it passes (as 1Password does).
+if (new URLSearchParams(location.search).get('pm') === '1') {
+  const c = navigator.credentials; window.pmSaw = 0;
+  c._create = c.create; c._get = c.get;
+  c.create = async function (o) { window.pmSaw++; return this._create(o); };
+  c.get = async function (o) { window.pmSaw++; return this._get(o); };
+}
 const out = document.getElementById('out');
 const show = (t, ok) => { out.textContent = t; out.style.color = ok ? 'green' : 'crimson'; };
 async function post(path, body) { const r = await fetch(path, {method:'POST', body: JSON.stringify(body || {})}); return r.json(); }

@@ -50,7 +50,27 @@ with sync_playwright() as p:
     sw.evaluate("chrome.windows.getAll().then(ws => Promise.all(ws.filter(w => w.type === 'popup').map(w => chrome.windows.remove(w.id))))")
     pg.wait_for_function("document.getElementById('out').textContent !== 'ready'", timeout=10000)
     r3 = pg.inner_text("#out"); print("cancel by closing the window:", r3)
+    # A password manager that wraps navigator.credentials after us (?pm=1):
+    # the card must still be offered first, and the manager must not see it.
+    pg.goto("http://localhost:18770/?pm=1")
+    r4 = step("#login", "#use")
+    pm_saw = pg.evaluate("window.pmSaw")
+    print("with a password manager wrapping after us: pmSaw =", pm_saw)
+    # "Use another method" must reach the manager once and not loop back to us.
+    pg.click("#reg"); time.sleep(2.5)
+    popups = lambda: sw.evaluate("chrome.windows.getAll().then(ws => ws.filter(w => w.type === 'popup').map(w => w.id))")
+    for c in ctx.pages:
+        if "confirm.html" in c.url:
+            c.click("#other")
+    if not any("confirm.html" in c.url for c in ctx.pages):
+        # headless Playwright doesn't always attach to the popup; close it as "other" from the extension
+        sw.evaluate("Promise.all([...waiting.keys()].map(id => { const w = waiting.get(id); waiting.delete(id); "
+                    "w.resolve({ fallback: true }); return chrome.windows.remove(w.windowId); }))")
+    time.sleep(2.5)
+    pm_after_other = pg.evaluate("window.pmSaw")
+    print("after 'Use another method': pmSaw =", pm_after_other, "| Cryptnox windows open:", len(popups()))
     pg.screenshot(path="/tmp/cryptnox-pw/ext-site.png")
-    ok = r1.startswith("REGISTERED") and '"ok": true' in r1 and r2.startswith("SIGNED IN") and "NotAllowedError" in r3
+    ok = (r1.startswith("REGISTERED") and '"ok": true' in r1 and r2.startswith("SIGNED IN") and "NotAllowedError" in r3
+          and r4.startswith("SIGNED IN") and pm_saw == 0)
     print("RESULT:", "PASS" if ok else "FAIL")
     ctx.close()

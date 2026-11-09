@@ -158,23 +158,43 @@ def run_fake(op, origin, options, pin):
     return out
 
 
+def log(req, out):
+    """One line per request in ~/Library/Logs/Cryptnox/native-host.log (op,
+    origin, outcome; never the PIN or credential data), for diagnosing why a
+    site got the browser's own flow instead of the card."""
+    try:
+        d = Path.home() / "Library/Logs/Cryptnox"
+        d.mkdir(parents=True, exist_ok=True)
+        outcome = {k: out[k] for k in ("reader", "card", "fallback", "why", "error", "name", "need") if k in out}
+        if "id" in out:
+            outcome["credential"] = out["id"][:12] + "…"
+        with open(d / "native-host.log", "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {req.get('op')} {req.get('origin', '')} {json.dumps(outcome)}\n")
+    except Exception:
+        pass
+
+
 def main():
     req = read_message()
+
+    def respond(obj):
+        log(req, obj)
+        write_message(obj)
     fake = os.environ.get("CRYPTNOX_HOST_FAKE") == "1"
     try:
         if req.get("op") == "status":
             if fake:
-                return write_message({"reader": "Fake NFC", "card": True})
+                return respond({"reader": "Fake NFC", "card": True})
             name, dev = find_card()
             if dev:
                 dev.close()
-            return write_message({"reader": name, "card": dev is not None})
+            return respond({"reader": name, "card": dev is not None})
         if req.get("op") in ("create", "get"):
             fn = run_fake if fake else run
-            return write_message(fn(req["op"], req["origin"], req["publicKey"], req.get("pin")))
-        write_message({"error": "unknown op", "name": "NotSupportedError"})
+            return respond(fn(req["op"], req["origin"], req["publicKey"], req.get("pin")))
+        respond({"error": "unknown op", "name": "NotSupportedError"})
     except Exception as e:  # always answer, or the page hangs until timeout
-        write_message({"error": f"{type(e).__name__}: {e}", "name": "NotAllowedError"})
+        respond({"error": f"{type(e).__name__}: {e}", "name": "NotAllowedError"})
 
 
 if __name__ == "__main__":

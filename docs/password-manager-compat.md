@@ -981,3 +981,15 @@ proto-call US -> dashlane
 * Microsoft Autofill retirement: https://en.wikipedia.org/wiki/Microsoft_Autofill
 * Strongbox AutoFill: https://github.com/strongbox-password-safe/browser-autofill,
   https://strongbox.reamaze.com/kb/autofill
+
+## Status after applying the changes (2026-11-09)
+
+The proposed `inject.js` is applied, with one addition. The view binds the
+browser's own container methods to the real container. Without that, RoboForm
+loading first still raised Illegal invocation on `preventSilentAccess`,
+because RoboForm copies the unbound method onto its own object; the
+simulation run reproduced that error. `tests/pm_compat/harness.py` now
+reports the card offered first in every scenario except KeePassXC-first,
+which is unfixable because its property is non-configurable. The only errors
+left are KeePassXC's own object lacking `preventSilentAccess`, which fails
+without us too.

@@ -67,8 +67,9 @@ open http://localhost:8768/          # helper defaults to localhost:8767 (?helpe
 |---|---|
 | macOS sees the reader ("Cryptnox NFC", Apple `ifd-ccid` 1.5.1), no driver needed | verified |
 | Helper session rules, RFC 9421 signing, all console attacks, removal ends session | verified with a software card (test + Chromium) |
-| The Cryptnox card has a FIDO2 applet that answers over this reader | **to verify** (needs the card) |
-| Real card: register, sign in, sign requests, latency | **to verify** |
+| The Cryptnox card has a FIDO2 applet over this reader: FIDO 2.0/2.1 + U2F, ES256 only, no PIN set, AAGUID 1d1b4e33-76a1-47fb-97a0-14b10d0933f1, ATR 3b8580018073c821100e | verified 2026-11-09 |
+| Real card in Chrome: register, sign in, signed requests accepted (7.1 ms), 362 signed in one session, lifting the card ends it | verified 2026-11-09 |
+| Attack buttons and benchmark numbers on the real card | to record (the card isn't involved per request, so expect the software-card results) |
 | Chrome on macOS can't use the card for WebAuthn by itself (no PC/SC FIDO transport) | to verify (`chrome://device-log`) |
 | Windows Chrome/Edge use it natively via `webauthn.dll` | to verify |
 

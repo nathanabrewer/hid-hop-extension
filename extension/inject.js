@@ -5,15 +5,19 @@
 // This script only translates. It never decides the origin: bridge.js passes
 // the request to the extension, which uses Chrome's sender.origin.
 (() => {
-  const creds = navigator.credentials;
-  if (!creds || !window.PublicKeyCredential || creds.__cryptnox) return;
-  // The browser's own implementation; used for requests that come back to us
-  // after another wrapper passed on them.
-  const native = { create: CredentialsContainer.prototype.create, get: CredentialsContainer.prototype.get };
-  // Functions a page or extension assigned to navigator.credentials.create/get
-  // after us; they become the fallback under the card.
-  const assigned = {};
-
+  // The platform container, read through the browser's own getter so an own
+  // `navigator.credentials` installed by another extension cannot hide it.
+  const navDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'credentials');
+  const real = navDesc && navDesc.get ? navDesc.get.call(navigator) : navigator.credentials;
+  // What the page would see without us: the platform container, or an
+  // object another extension already put on the navigator instance.
+  const under = navigator.credentials;
+  if (!real || !under || !window.PublicKeyCredential || under.__cryptnox) return;
+  const proto = CredentialsContainer.prototype;
+  const native = { create: proto.create, get: proto.get };
+  // The browser's own container methods; on a look-alike object they must
+  // still run against the real container.
+  const platformFns = new Set(['create', 'get', 'store', 'preventSilentAccess'].map(m => proto[m]).filter(Boolean));
   const u8 = x => x instanceof ArrayBuffer ? new Uint8Array(x) : new Uint8Array(x.buffer, x.byteOffset, x.byteLength);
   const b64u = x => { let s = ''; for (const c of u8(x)) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
   const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(-s.length & 3)), c => c.charCodeAt(0)).buffer;
@@ -105,15 +109,14 @@
   for (const kind of ['create', 'get']) {
     wrappers[kind] = { async [kind](options) {
       const k = challengeKey(options);
-      if (k && offered.has(k)) return native[kind].call(creds, options);
+      if (k && offered.has(k)) return native[kind].call(real, options);
       const mine = await route(kind, options);
       if (mine) return mine;
       if (k) offered.add(k);
       // "Use another method": whatever is underneath, which may be a
       // password manager's handler (1Password defines create/get on the
       // container as non-configurable accessors) or the browser's own.
-      if (assigned[kind]) return assigned[kind].call(view, options);
-      return Reflect.get(creds, kind, creds).call(creds, options);
+      return Reflect.get(under, kind, under).call(under, options);
     } }[kind];
   }
 
@@ -121,23 +124,32 @@
   // or after this script, sometimes non-configurably. Rather than fight over
   // those properties, the page gets a view of the container whose create/get
   // are ours; everything else passes through to the real one.
-  view = new Proxy(creds, {
+  view = new Proxy(under, {
     get(target, prop) {
       if (prop === 'create' || prop === 'get') return wrappers[prop];
       if (prop === '__cryptnox') return true;
       const v = Reflect.get(target, prop, target);
-      return typeof v === 'function' ? v.bind(target) : v;
+      return typeof v === 'function' ? v.bind(platformFns.has(v) ? real : target) : v;
     },
-    set(target, prop, value) {
-      if ((prop === 'create' || prop === 'get') && typeof value === 'function') {
-        if (value !== wrappers[prop]) assigned[prop] = value;
-        return true;
-      }
-      return Reflect.set(target, prop, value, target);
-    },
+    // Assignments land on the underlying object, exactly as without us, so a
+    // later wrapper (or a setter another extension guards) behaves as usual and
+    // becomes the "another method" fallback.
+    set(target, prop, value) { return Reflect.set(target, prop, value, target); },
   });
-  const nav = Object.getOwnPropertyDescriptor(Navigator.prototype, 'credentials');
-  Object.defineProperty(Navigator.prototype, 'credentials', {
-    configurable: true, enumerable: nav ? nav.enumerable : true, get() { return view; },
-  });
+  // Other extensions bind CredentialsContainer.prototype methods to whatever
+  // navigator.credentials is when they load. That may be this view, or a
+  // look-alike object (RoboForm copies the container's prototype onto a plain
+  // object and its unbound methods), neither of which is a platform object,
+  // so map anything posing as a container back to the real one.
+  for (const m of ['create', 'get', 'store', 'preventSilentAccess']) {
+    const orig = proto[m];
+    if (typeof orig !== 'function') continue;
+    const shim = { [m](...args) { return orig.apply(this === view || this instanceof CredentialsContainer ? real : this, args); } }[m];
+    try { Object.defineProperty(proto, m, { ...Object.getOwnPropertyDescriptor(proto, m), value: shim }); } catch {}
+  }
+  const getter = { configurable: true, enumerable: navDesc ? navDesc.enumerable : true, get() { return view; } };
+  Object.defineProperty(Navigator.prototype, 'credentials', getter);
+  // An own property on the navigator instance shadows the prototype getter.
+  const own = Object.getOwnPropertyDescriptor(navigator, 'credentials');
+  if (own && own.configurable) Object.defineProperty(navigator, 'credentials', getter);
 })();

@@ -36,6 +36,15 @@ if (new URLSearchParams(location.search).get('pm') === '1') {
   c.create = async function (o) { window.pmSaw++; return this._create(o); };
   c.get = async function (o) { window.pmSaw++; return this._get(o); };
 }
+// ?pm=2: like 1Password when it loads after us: non-configurable accessors
+// for create/get defined on the container itself.
+if (new URLSearchParams(location.search).get('pm') === '2') {
+  const c = navigator.credentials, P = CredentialsContainer.prototype; window.pmSaw = 0;
+  for (const r of ['create', 'get']) {
+    const n = async function (o) { window.pmSaw++; return P[r].call(this, o); };
+    Object.defineProperty(c, r, { configurable: false, get() { return n; } });
+  }
+}
 const out = document.getElementById('out');
 const show = (t, ok) => { out.textContent = t; out.style.color = ok ? 'green' : 'crimson'; };
 async function post(path, body) { const r = await fetch(path, {method:'POST', body: JSON.stringify(body || {})}); return r.json(); }

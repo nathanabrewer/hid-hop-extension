@@ -7,10 +7,12 @@
 (() => {
   const creds = navigator.credentials;
   if (!creds || !window.PublicKeyCredential || creds.__cryptnox) return;
-  // Browser's own implementation, and whatever sits under us (the browser's,
-  // or a password manager's wrapper installed before or after this script).
+  // The browser's own implementation; used for requests that come back to us
+  // after another wrapper passed on them.
   const native = { create: CredentialsContainer.prototype.create, get: CredentialsContainer.prototype.get };
-  const inner = { create: creds.create, get: creds.get };
+  // Functions a page or extension assigned to navigator.credentials.create/get
+  // after us; they become the fallback under the card.
+  const assigned = {};
 
   const u8 = x => x instanceof ArrayBuffer ? new Uint8Array(x) : new Uint8Array(x.buffer, x.byteOffset, x.byteLength);
   const b64u = x => { let s = ''; for (const c of u8(x)) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -98,6 +100,7 @@
   const offered = new WeakSet();
   const challengeKey = o => { const c = o && o.publicKey && o.publicKey.challenge; return c && typeof c === 'object' ? (c.buffer || c) : null; };
 
+  let view;
   const wrappers = {};
   for (const kind of ['create', 'get']) {
     wrappers[kind] = { async [kind](options) {
@@ -106,16 +109,35 @@
       const mine = await route(kind, options);
       if (mine) return mine;
       if (k) offered.add(k);
-      return inner[kind].call(creds, options);
+      // "Use another method": whatever is underneath, which may be a
+      // password manager's handler (1Password defines create/get on the
+      // container as non-configurable accessors) or the browser's own.
+      if (assigned[kind]) return assigned[kind].call(view, options);
+      return Reflect.get(creds, kind, creds).call(creds, options);
     } }[kind];
-    // Stay the outer layer: if another extension (1Password, Bitwarden, …)
-    // assigns its own create/get after us, keep it as the inner fallback, so
-    // the card is offered first and "Use another method" reaches it.
-    Object.defineProperty(creds, kind, {
-      configurable: true, enumerable: true,
-      get: () => wrappers[kind],
-      set: f => { if (typeof f === 'function' && f !== wrappers[kind]) inner[kind] = f; },
-    });
   }
-  Object.defineProperty(creds, '__cryptnox', { value: true });
+
+  // Password managers install their own create/get on the container, before
+  // or after this script, sometimes non-configurably. Rather than fight over
+  // those properties, the page gets a view of the container whose create/get
+  // are ours; everything else passes through to the real one.
+  view = new Proxy(creds, {
+    get(target, prop) {
+      if (prop === 'create' || prop === 'get') return wrappers[prop];
+      if (prop === '__cryptnox') return true;
+      const v = Reflect.get(target, prop, target);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+    set(target, prop, value) {
+      if ((prop === 'create' || prop === 'get') && typeof value === 'function') {
+        if (value !== wrappers[prop]) assigned[prop] = value;
+        return true;
+      }
+      return Reflect.set(target, prop, value, target);
+    },
+  });
+  const nav = Object.getOwnPropertyDescriptor(Navigator.prototype, 'credentials');
+  Object.defineProperty(Navigator.prototype, 'credentials', {
+    configurable: true, enumerable: nav ? nav.enumerable : true, get() { return view; },
+  });
 })();

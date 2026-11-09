@@ -69,8 +69,27 @@ with sync_playwright() as p:
     time.sleep(2.5)
     pm_after_other = pg.evaluate("window.pmSaw")
     print("after 'Use another method': pmSaw =", pm_after_other, "| Cryptnox windows open:", len(popups()))
+    # 1Password style, after us (?pm=2) and before us (init script that runs
+    # ahead of the extension's content scripts).
+    pg.goto("http://localhost:18770/?pm=2")
+    r5 = step("#login", "#use")
+    print("1Password-style accessors after us: pmSaw =", pg.evaluate("window.pmSaw"))
+    pg2 = ctx.new_page()
+    pg2.add_init_script("""(() => { const c = navigator.credentials, P = CredentialsContainer.prototype; window.pmSaw = 0;
+      for (const r of ['create', 'get']) { const n = async function (o) { window.pmSaw++; return P[r].call(this, o); };
+        Object.defineProperty(c, r, { configurable: false, get() { return n; } }); } })()""")
+    pg2.goto("http://localhost:18770/")
+    print("1Password-style accessors before us: locked =",
+          pg2.evaluate("!Object.getOwnPropertyDescriptor(navigator.credentials.__proto__ === CredentialsContainer.prototype ? navigator.credentials : navigator.credentials, 'create')?.configurable"),
+          "| ours outermost =", pg2.evaluate("!!navigator.credentials.__cryptnox"))
+    pg, pg_main = pg2, pg
+    r6 = step("#login", "#use")
+    pm_before = pg2.evaluate("window.pmSaw")
+    print("1Password-style before us: pmSaw =", pm_before)
+    pg = pg_main
     pg.screenshot(path="/tmp/cryptnox-pw/ext-site.png")
     ok = (r1.startswith("REGISTERED") and '"ok": true' in r1 and r2.startswith("SIGNED IN") and "NotAllowedError" in r3
-          and r4.startswith("SIGNED IN") and pm_saw == 0)
+          and r4.startswith("SIGNED IN") and pm_saw == 0 and r5.startswith("SIGNED IN")
+          and r6.startswith("SIGNED IN") and pm_before == 0)
     print("RESULT:", "PASS" if ok else "FAIL")
     ctx.close()

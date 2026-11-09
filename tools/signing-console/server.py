@@ -8,6 +8,8 @@ docs/continuous-signing-design.md). Each response reports the checks the
 server ran, and how long verification took (Server-Timing).
 
     python server.py            # needs: fido2, cryptography
+    CONSOLE_PORT=8768 python server.py   # another port; start the helper with
+                                         # --allow-origin http://localhost:8768
 
 State is in memory: restart the server to forget passkeys and sessions.
 """
@@ -29,7 +31,7 @@ from fido2.server import Fido2Server
 from fido2.webauthn import (AuthenticationResponse, PublicKeyCredentialRpEntity,
                             PublicKeyCredentialUserEntity, RegistrationResponse)
 
-PORT = 8766
+PORT = int(os.environ.get("CONSOLE_PORT", "8766"))
 ORIGIN = f"http://localhost:{PORT}"
 TAG = b"hidhop-session-v1"
 MAX_SKEW_S = 300
@@ -145,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.rfile.read(n) if n else b""
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        if self.path.split("?", 1)[0] in ("/", "/index.html"):
             page = (HERE / "index.html").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -232,5 +234,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     note(f"listening on {ORIGIN}")
-    print(f"HID-HOP signing console: {ORIGIN}")
+    print(f"Signing console: {ORIGIN}")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

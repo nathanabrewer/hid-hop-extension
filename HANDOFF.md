@@ -31,6 +31,15 @@ how we want". Establish what's truly needed before writing one.
 - Python venv: create `.venv` here from `requirements.txt`. The dongle repo
   used `/tmp/hidhop-fido-check`, which may be gone after a reboot.
 
+## Update 2026-11-09: helper built
+
+`helper/cryptnox_helper.py` + console swapped to it; see README "The helper".
+Verified with a software card (`tests/test_flow.py`, and the page in
+Chromium). Reader verified as "Cryptnox NFC" on Apple's CCID driver. Card not
+yet tested: next is placing it and running `scripts/probe_card.py`, then the
+console against the real card. Port 8766 is often taken by the dongle
+console from `hid-hop-firmware`; use `CONSOLE_PORT=8768`.
+
 ## First steps
 
 1. Plug in the reader and card. Record the models: `system_profiler

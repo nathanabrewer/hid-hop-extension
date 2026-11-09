@@ -30,6 +30,48 @@ The HID-HOP dongle work this mirrors lives in
 - `docs/MILESTONES.md`: what's verified on the dongle (~20 ms per signed
   request from a precomputed ECDSA pool).
 
+## The helper (built, 2026-11-09)
+
+`helper/cryptnox_helper.py` is approach A below: a small localhost service,
+no driver. The signing console (`tools/signing-console/`) now uses it in
+place of the dongle's Web Serial link.
+
+- **FIDO2 with card placement.** `POST /webauthn/create` and `/webauthn/get`
+  take the same JSON options as `navigator.credentials`. The helper waits for
+  the card on the reader, runs CTAP2 on its FIDO applet over PC/SC, and
+  returns WebAuthn JSON. The client-data origin is the request's `Origin`
+  header (set by the browser, not page script); only `--allow-origin` origins
+  are served. On NFC, the card being on the reader is user presence.
+- **RFC 9421 continuous signing.** `POST /sess` speaks the dongle's session
+  messages byte for byte (design doc §2–3): PREPARE makes a P-256 session key;
+  ACTIVATE needs the client data the card signed through this helper in the
+  last 60 s, whose challenge commits to that key; BEGIN/SIGN sign
+  `ecdsa-p256-sha256` bases only with the nonce/created/keyid the helper
+  issued, and only for `@target-uri`s on the session's origin. **Lifting the
+  card off the reader ends the session.**
+- **Trust, stated plainly:** the session key is in the helper process, not on
+  the card. The card vouches for who opened the session and that it's still
+  on the reader. Per-request signatures are as safe as this process. Moving
+  the signing onto the card needs an applet that signs arbitrary P-256
+  digests (Phase 1b).
+
+```sh
+CONSOLE_PORT=8768 .venv/bin/python tools/signing-console/server.py
+.venv/bin/python helper/cryptnox_helper.py --allow-origin http://localhost:8768 --say
+open http://localhost:8768/          # helper defaults to localhost:8767 (?helper= to change)
+.venv/bin/python tests/test_flow.py  # headless, software card: 15 checks
+.venv/bin/python tests/fake_stack.py # the page with a software card (ports 18766/18767)
+```
+
+| Claim | Status |
+|---|---|
+| macOS sees the reader ("Cryptnox NFC", Apple `ifd-ccid` 1.5.1), no driver needed | verified |
+| Helper session rules, RFC 9421 signing, all console attacks, removal ends session | verified with a software card (test + Chromium) |
+| The Cryptnox card has a FIDO2 applet that answers over this reader | **to verify** (needs the card) |
+| Real card: register, sign in, sign requests, latency | **to verify** |
+| Chrome on macOS can't use the card for WebAuthn by itself (no PC/SC FIDO transport) | to verify (`chrome://device-log`) |
+| Windows Chrome/Edge use it natively via `webauthn.dll` | to verify |
+
 ## Why the card is harder
 
 Status: **K** = known from our own work · **V** = to verify early in this

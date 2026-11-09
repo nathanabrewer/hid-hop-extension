@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<title>HID-HOP signing console</title>
+<title>Cryptnox signing console</title>
 <style>
   .viz-root, :root {
     --surface-0:#121211; --surface-1:#1a1a19; --surface-2:#232321; --line:#33332f;
@@ -49,16 +49,20 @@
 </head>
 <body>
 <main class="viz-root">
-  <h1>HID-HOP signing console</h1>
-  <p class="sub">A web app whose every API call is signed by the dongle. One FIDO2 sign-in opens the session; after that the dongle signs each request with its own nonce and clock (RFC 9421), and the local API service checks it.</p>
+  <h1>Cryptnox signing console</h1>
+  <p class="sub">A web app whose every API call is signed while the Cryptnox card is on the reader. One FIDO2 sign-in with the card opens the session; after that the local helper signs each request with its own nonce and clock (RFC 9421), and the API service checks it. Lifting the card off the reader ends the session.</p>
 
   <div class="grid">
     <div>
       <div class="card">
-        <h2>1 · Dongle</h2>
-        <div class="row"><button id="bConnect">Connect dongle (Web Serial)</button></div>
-        <div class="kv"><span>serial</span><span id="serialState" class="muted">not connected</span></div>
-        <p class="muted" style="font-size:12.5px;margin:8px 0 0">Pick the HID-HOP serial port (usbmodem…). The same dongle answers WebAuthn over USB at the same time.</p>
+        <h2>1 · Card reader</h2>
+        <div class="kv">
+          <span>helper</span><span id="helperState" class="muted">checking…</span>
+          <span>reader</span><span id="readerName" class="muted">—</span>
+          <span>card</span><span id="cardState" class="muted">—</span>
+          <span>FIDO</span><span id="fidoInfo" class="muted">—</span>
+        </div>
+        <p class="muted" style="font-size:12.5px;margin:8px 0 0">The browser can't reach a card in a USB reader for WebAuthn on macOS, so the Cryptnox helper (<code>helper/cryptnox_helper.py</code>, localhost:8767) talks to it over PC/SC. Placing the card on the reader is the FIDO presence gesture.</p>
       </div>
 
       <div class="card">
@@ -75,7 +79,7 @@
           <span>signed</span><span id="sCount" class="muted">0</span>
         </div>
         <div class="row" style="margin-top:8px"><button id="bClose" class="ghost">Close session</button></div>
-        <p class="muted" style="font-size:12.5px;margin:6px 0 0">One button press. The challenge commits to a key the dongle just made, so the sign-in vouches for it.</p>
+        <p class="muted" style="font-size:12.5px;margin:6px 0 0">Place the card on the reader and leave it there. The sign-in challenge commits to a key the helper just made, so the card vouches for it; the session lasts while the card stays.</p>
       </div>
 
       <div class="card">
@@ -114,12 +118,12 @@
         <div class="legend" id="legend"></div>
         <svg id="chart" width="100%" height="10" role="img" aria-label="Median signing latency by stage and payload size"></svg>
         <table id="benchTable" style="margin-top:10px"></table>
-        <p class="muted" style="font-size:12.5px;margin:8px 0 0">Stages: <b>digest</b> = SHA-256 of the body in the browser · <b>begin</b> = ask the dongle for a nonce + time (only when none was pre-issued) · <b>sign</b> = one round trip: the signature base to the dongle, its ECDSA P-256 signature (finished from a precomputed half) and the next nonce back · <b>server</b> = HTTP round trip incl. verification. The dongle signs the digest, not the body, so its stages don't grow with payload size.</p>
+        <p class="muted" style="font-size:12.5px;margin:8px 0 0">Stages: <b>digest</b> = SHA-256 of the body in the browser · <b>begin</b> = ask the helper for a nonce + time (only when none was pre-issued) · <b>sign</b> = one localhost round trip: the signature base to the helper, its ECDSA P-256 signature and the next nonce back · <b>server</b> = HTTP round trip incl. verification. The signature base holds the digest, not the body, so signing doesn't grow with payload size.</p>
       </div>
 
       <div class="card">
         <h2>Exchanges</h2>
-        <div id="exchanges"><p class="muted">Requests you send appear here: request headers, the exact text the dongle signed, the response, and each server check.</p></div>
+        <div id="exchanges"><p class="muted">Requests you send appear here: request headers, the exact text the helper signed, the response, and each server check.</p></div>
       </div>
     </div>
   </div>
@@ -131,90 +135,75 @@
 const $ = id => document.getElementById(id);
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const unhex = s => Uint8Array.from(s.match(/../g) || [], h => parseInt(h, 16));
-const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b)));
+const b64 = b => { const u = new Uint8Array(b); let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768)); return btoa(s); };
+const b64urlBytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(-s.length & 3)), c => c.charCodeAt(0));
 const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const ms = x => x < 10 ? x.toFixed(1) : Math.round(x).toString();
 const sleep = t => new Promise(r => setTimeout(r, t));
-const ERR = {1:'invalid', 2:'no session', 3:'not authorized', 4:'expired', 5:'parameters mismatch', 6:'too long', 7:'clock', 8:'random'};
+const ERR = {1:'invalid', 2:'no session', 3:'not authorized', 4:'expired', 5:'parameters mismatch', 6:'too long', 7:'clock', 8:'random', 9:'no card on the reader'};
 // Categorical slots 1-4 in fixed order (validated, dark): digest, begin, sign, server.
 const STAGES = [['digest','--s1'], ['begin','--s2'], ['sign','--s3'], ['server','--s4']];
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
-// ---------- dongle over Web Serial (JSONL "sess" messages)
-class Dongle {
-  constructor() { this.chain = Promise.resolve(); this.waiter = null; this.buf = ''; }
-  async connect() {
-    this.port = await navigator.serial.requestPort();
-    await this.port.open({ baudRate: 115200 });
-    // The dongle only talks to a host that asserts DTR (as a terminal does);
-    // Web Serial doesn't by default.
-    await this.port.setSignals({ dataTerminalReady: true, requestToSend: true });
-    this.writer = this.port.writable.getWriter();
-    this.read();
+// ---------- Cryptnox helper over localhost HTTP
+// Same session messages the dongle takes over serial (op byte + body, reply
+// status byte + body), so everything below is transport-agnostic.
+const HELPER = new URLSearchParams(location.search).get('helper') || 'http://localhost:8767';
+class CardHelper {
+  async post(path, obj) {
+    const res = await fetch(HELPER + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
+    const json = await res.json();
+    if (!res.ok) { const e = new Error(json.error || res.status); e.need = json.need; throw e; }
+    return json;
   }
-  async read() {
-    const reader = this.port.readable.pipeThrough(new TextDecoderStream()).getReader();
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      this.buf += value;
-      let i;
-      while ((i = this.buf.indexOf('\n')) >= 0) {
-        const line = this.buf.slice(0, i).trim(); this.buf = this.buf.slice(i + 1);
-        let ev; try { ev = JSON.parse(line); } catch { continue; }
-        if (ev.event === 'sess' && this.waiter) { const w = this.waiter; this.waiter = null; w(ev); }
-      }
+  async call(op, body = new Uint8Array()) {
+    const msg = new Uint8Array(1 + body.length); msg[0] = op; msg.set(body, 1);
+    const r = unhex((await this.post('/sess', { h: hex(msg) })).h);
+    return [r[0], r.slice(1)];
+  }
+  // WebAuthn through the card. Same JSON as navigator.credentials; the
+  // helper uses this page's Origin header for the client data.
+  async webauthn(kind, publicKey) {
+    try { return await this.post('/webauthn/' + kind, { publicKey }); }
+    catch (e) {
+      if (e.need !== 'pin') throw e;
+      const pin = prompt('The card asks for its FIDO PIN');
+      if (!pin) throw new Error('PIN needed');
+      return this.post('/webauthn/' + kind, { publicKey, pin });
     }
   }
-  // One session message -> [status, body]. Lines are <= 256 chars, so a long
-  // message spans lines ("start":1 first, "more":1 until the last).
-  call(op, body = new Uint8Array()) {
-    const run = async () => {
-      const msg = new Uint8Array(1 + body.length); msg[0] = op; msg.set(body, 1);
-      const enc = new TextEncoder(), lines = [];
-      for (let i = 0; i < msg.length; i += 100) {
-        const o = { cmd: 'sess', h: hex(msg.slice(i, i + 100)) };
-        if (i === 0) o.start = 1;
-        if (i + 100 < msg.length) o.more = 1;
-        lines.push(JSON.stringify(o) + '\n');
-      }
-      const reply = new Promise((res, rej) => {
-        this.waiter = res;
-        // On timeout, drop the waiter so a late reply can't answer the next call.
-        setTimeout(() => { if (this.waiter === res) this.waiter = null; rej(new Error('dongle timeout')); }, 5000);
-      });
-      // One write: the dongle's serial buffer takes a whole message (2 KB).
-      await this.writer.write(enc.encode(lines.join('')));
-      const ev = await reply;
-      if (ev.error) throw new Error('dongle: ' + ev.error);
-      const r = unhex(ev.h);
-      return [r[0], r.slice(1)];
-    };
-    const p = this.chain.then(run, run);
-    this.chain = p.catch(() => {});
-    return p;
-  }
 }
-const dongle = new Dongle();
+const card = new CardHelper();
 let session = null;   // {sid, origin, expires, signed}
-let issued = null;    // nonce + created the dongle pre-issued for the next request
+let issued = null;    // nonce + created the helper pre-issued for the next request
 let last = null;      // last signed request (for replay)
 
-$('bConnect').onclick = async () => {
+async function pollHelper() {
   try {
-    await dongle.connect();
-    $('serialState').textContent = 'connected'; $('serialState').className = 'ok';
-    const [st, r] = await dongle.call(0x07);
-    if (st === 0 && r[0]) $('sid').textContent = '(a session from before is open on the dongle)';
-  } catch (e) { $('serialState').textContent = e.message; $('serialState').className = 'no'; }
-};
+    const st = await (await fetch(HELPER + '/status')).json();
+    $('helperState').textContent = 'running'; $('helperState').className = 'ok';
+    $('readerName').textContent = st.reader || 'no reader'; $('readerName').className = st.reader ? '' : 'no';
+    $('cardState').textContent = st.card ? 'on the reader' : 'place the card on the reader';
+    $('cardState').className = st.card ? 'ok' : 'muted';
+    $('fidoInfo').textContent = st.fido ? [(st.fido.versions || []).join(', '), st.fido.algorithms ? 'alg ' + st.fido.algorithms.join(',') : ''].filter(Boolean).join(' · ') : (st.fido_error || '—');
+    $('fidoInfo').className = st.fido ? '' : (st.fido_error ? 'no' : 'muted');
+    if (session && !st.session) {
+      exchange({ title: 'Session ended', ok: true, note: 'The helper closed the session (card lifted off the reader, or it expired).' });
+      session = null; issued = null; showSession();
+    }
+  } catch {
+    $('helperState').textContent = 'not running: start helper/cryptnox_helper.py'; $('helperState').className = 'no';
+  }
+}
+setInterval(pollHelper, 1000); pollHelper();
 
 // ---------- sign-in that opens a session
 $('bRegister').onclick = async () => {
   try {
     const opts = await (await fetch('/api/register/begin', { method: 'POST' })).json();
-    const cred = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(opts.publicKey) });
-    const r = await (await fetch('/api/register/complete', { method: 'POST', body: JSON.stringify(cred.toJSON()) })).json();
+    $('cardState').textContent = 'place the card on the reader now…';
+    const cred = await card.webauthn('create', opts.publicKey);
+    const r = await (await fetch('/api/register/complete', { method: 'POST', body: JSON.stringify(cred) })).json();
     exchange({ title: 'Register passkey', ok: r.ok, note: r.ok ? 'Passkey registered with the local service.' : JSON.stringify(r) });
   } catch (e) { exchange({ title: 'Register passkey', ok: false, note: e.message }); }
 };
@@ -222,33 +211,33 @@ $('bRegister').onclick = async () => {
 $('bOpen').onclick = async () => {
   try {
     const ttl = +$('ttl').value;
-    let [st, r] = await dongle.call(0x01);                       // PREPARE
+    let [st, r] = await card.call(0x01);                       // PREPARE
     if (st) throw new Error('prepare: ' + ERR[st]);
     const sid = hex(r.slice(0, 8)), pub = hex(r.slice(8, 72));
     const start = await (await fetch('/api/session/start', { method: 'POST', body: JSON.stringify({ sid, session_pub: pub, ttl }) })).json();
     if (!start.options) throw new Error(start.error || 'start failed (register first?)');
-    const a = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(start.options.publicKey) });
-    // Activate on the dongle: it checks this is the client data it just signed.
-    const nonce = unhex(start.server_nonce), cdj = new Uint8Array(a.response.clientDataJSON);
+    const a = await card.webauthn('get', start.options.publicKey);
+    // Activate on the helper: it checks this is the client data the card just signed.
+    const nonce = unhex(start.server_nonce), cdj = b64urlBytes(a.response.clientDataJSON);
     const body = new Uint8Array(1 + nonce.length + 4 + cdj.length);
     body[0] = nonce.length; body.set(nonce, 1);
     new DataView(body.buffer).setUint32(1 + nonce.length, ttl, true);
     body.set(cdj, 5 + nonce.length);
-    [st, r] = await dongle.call(0x02, body);                     // ACTIVATE
-    if (st) throw new Error('dongle refused to activate: ' + ERR[st]);
+    [st, r] = await card.call(0x02, body);                     // ACTIVATE
+    if (st) throw new Error('helper refused to activate: ' + ERR[st]);
     const origin = new TextDecoder().decode(r.slice(4));
-    const fin = await (await fetch('/api/session/finish', { method: 'POST', body: JSON.stringify({ sid, assertion: a.toJSON() }) })).json();
+    const fin = await (await fetch('/api/session/finish', { method: 'POST', body: JSON.stringify({ sid, assertion: a }) })).json();
     if (!fin.ok) throw new Error(fin.error || 'server refused the sign-in');
     session = { sid, origin, expires: Date.now() + ttl * 1000, signed: 0 };
     issued = null;
     showSession();
-    exchange({ title: 'Session opened', ok: true, note: `Dongle session ${sid} for ${origin}; server trusts its key for ${ttl} s.` });
+    exchange({ title: 'Session opened', ok: true, note: `Card session ${sid} for ${origin}; server trusts its key for ${ttl} s, while the card stays on the reader.` });
   } catch (e) { exchange({ title: 'Open session', ok: false, note: e.message }); }
 };
 
 $('bClose').onclick = async () => {
-  const [st] = await dongle.call(0x06);
-  exchange({ title: 'Close session', ok: st === 0, note: 'The dongle wiped the session key.' });
+  const [st] = await card.call(0x06);
+  exchange({ title: 'Close session', ok: st === 0, note: 'The helper wiped the session key.' });
   session = null; issued = null; showSession();
 };
 
@@ -271,15 +260,15 @@ async function signedFetch(method, path, body, opts = {}) {
   const digest = `sha-256=:${b64(await crypto.subtle.digest('SHA-256', body))}:`;
   t.digest = performance.now() - t0;
 
-  // The dongle pre-issues the next nonce and time with every signature, so
+  // The helper pre-issues the next nonce and time with every signature, so
   // a request is normally one round trip (SIGN). BEGIN only when there's
   // nothing issued yet, or what was issued is getting old.
   t0 = performance.now();
   let st, r;
   if (!issued || Date.now() - issued.at > 20000) {
     const host = new Uint8Array(8); new DataView(host.buffer).setBigUint64(0, BigInt(Math.floor(Date.now() / 1000)), true);
-    [st, r] = await dongle.call(0x03, host);                     // BEGIN
-    if (st) { issued = null; throw new Error('dongle refused to begin: ' + ERR[st]); }
+    [st, r] = await card.call(0x03, host);                     // BEGIN
+    if (st) { issued = null; throw new Error('helper refused to begin: ' + ERR[st]); }
     const dv = new DataView(r.buffer, r.byteOffset);
     issued = { nonce: dv.getUint32(0, true), created: Number(dv.getBigUint64(4, true)), keyid: hex(r.slice(12, 20)), at: Date.now() };
   }
@@ -293,9 +282,9 @@ async function signedFetch(method, path, body, opts = {}) {
   const base = COMPONENTS.map(c => `"${c}": ${comp[c]}`).join('\n') + `\n"@signature-params": ${params}`;
 
   t0 = performance.now();
-  [st, r] = await dongle.call(0x08, new TextEncoder().encode(base));  // SIGN (whole base, one message)
+  [st, r] = await card.call(0x08, new TextEncoder().encode(base));  // SIGN (whole base, one message)
   t.sign = performance.now() - t0;
-  if (st) { issued = null; throw new Error('dongle refused to sign: ' + ERR[st]); }
+  if (st) { issued = null; throw new Error('helper refused to sign: ' + ERR[st]); }
   const next = new DataView(r.buffer, r.byteOffset);
   issued = { nonce: next.getUint32(64, true), created: Number(next.getBigUint64(68, true)), keyid, at: Date.now() };
   r = r.slice(0, 64);
@@ -355,13 +344,13 @@ document.querySelectorAll('[data-atk]').forEach(b => b.onclick = async () => {
     }
     if (a === 'nonce') {
       try { await signedFetch('POST', '/api/transfer', new TextEncoder().encode('{"amount":1}'), { ownNonce: true }); }
-      catch (e) { return exchange({ title: 'Attack: page picks its own nonce', ok: true, note: `Refused by the dongle — ${e.message}. It only signs the nonce and time it issued.` }); }
-      return exchange({ title: 'Attack: page picks its own nonce', ok: false, note: 'The dongle signed it (unexpected).' });
+      catch (e) { return exchange({ title: 'Attack: page picks its own nonce', ok: true, note: `Refused by the helper — ${e.message}. It only signs the nonce and time it issued.` }); }
+      return exchange({ title: 'Attack: page picks its own nonce', ok: false, note: 'The helper signed it (unexpected).' });
     }
     if (a === 'afterclose') {
-      await dongle.call(0x06); session = null; issued = null; showSession();
+      await card.call(0x06); session = null; issued = null; showSession();
       try { await signedFetch('POST', '/api/transfer', new TextEncoder().encode('{"amount":1}')); }
-      catch (e) { return exchange({ title: 'Attack: sign after the session closed', ok: true, note: `Refused by the dongle — ${e.message}.` }); }
+      catch (e) { return exchange({ title: 'Attack: sign after the session closed', ok: true, note: `Refused by the helper — ${e.message}.` }); }
       return exchange({ title: 'Attack: sign after close', ok: false, note: 'Signed (unexpected).' });
     }
     // tamper: sign a real transfer, change what's sent
@@ -398,7 +387,7 @@ function exchange({ title, req, res, ok, note, expectFail }) {
   if (req) {
     const shownBody = req.body.length > 600 ? new TextDecoder().decode(req.body.slice(0, 300)) + ` … (${fmtBytes(req.body.length)})` : new TextDecoder().decode(req.body);
     html += `<details><summary>request headers &amp; body</summary><div class="mono">${esc(req.method + ' ' + req.path)}\n${Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).map(esc).join('\n')}\n\n${esc(shownBody)}</div></details>`;
-    if (req.base) html += `<details><summary>what the dongle signed (RFC 9421 signature base)</summary><div class="mono">${esc(req.base)}</div></details>`;
+    if (req.base) html += `<details><summary>what the helper signed (RFC 9421 signature base)</summary><div class="mono">${esc(req.base)}</div></details>`;
   }
   if (res && res.json.result) html += `<details open><summary>response</summary><div class="mono">${esc(JSON.stringify(res.json.result, null, 1))}</div></details>`;
   box.insertAdjacentHTML('afterbegin', html + '</div>');
@@ -475,10 +464,10 @@ function drawBench() {
   // table
   const rows = sizes.map((s, i) => {
     const tot = results[s].map(r => r.digest + r.begin + r.sign + r.server);
-    const dongle = results[s].map(r => r.begin + r.sign);
-    return `<tr><td>${fmtBytes(s)}</td><td>${results[s].length}</td><td>${ms(pct(tot, .5))}</td><td>${ms(pct(tot, .95))}</td><td>${ms(pct(dongle, .5))}</td><td>${ms(meds[i]['sign'])}</td><td>${ms(meds[i]['digest'])}</td><td>${ms(meds[i]['server'])}</td><td>${(1000 / pct(tot, .5)).toFixed(1)}</td></tr>`;
+    const helperT = results[s].map(r => r.begin + r.sign);
+    return `<tr><td>${fmtBytes(s)}</td><td>${results[s].length}</td><td>${ms(pct(tot, .5))}</td><td>${ms(pct(tot, .95))}</td><td>${ms(pct(helperT, .5))}</td><td>${ms(meds[i]['sign'])}</td><td>${ms(meds[i]['digest'])}</td><td>${ms(meds[i]['server'])}</td><td>${(1000 / pct(tot, .5)).toFixed(1)}</td></tr>`;
   }).join('');
-  $('benchTable').innerHTML = `<tr><th>payload</th><th>n</th><th>total p50</th><th>total p95</th><th>dongle p50</th><th>sign p50</th><th>digest p50</th><th>server p50</th><th>req/s</th></tr>${rows}`;
+  $('benchTable').innerHTML = `<tr><th>payload</th><th>n</th><th>total p50</th><th>total p95</th><th>helper p50</th><th>sign p50</th><th>digest p50</th><th>server p50</th><th>req/s</th></tr>${rows}`;
 }
 function niceStep(max) { const raw = max / 5, p = 10 ** Math.floor(Math.log10(raw)); return [1, 2, 5, 10].map(m => m * p).find(s => s >= raw); }
 
@@ -494,7 +483,6 @@ setInterval(async () => {
     }
   } catch {}
 }, 1000);
-if (!('serial' in navigator)) $('serialState').textContent = 'Web Serial needs Chrome or Edge';
 </script>
 </body>
 </html>

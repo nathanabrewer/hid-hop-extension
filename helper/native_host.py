@@ -122,6 +122,10 @@ def run(op, origin, options, pin):
             if op == "get":
                 return {"fallback": True, "why": "no credential for this site on the card"}
             return {"error": "this card is already registered for this account", "name": "InvalidStateError"}
+        if e.code == ClientError.ERR.CONFIGURATION_UNSUPPORTED and "verification" in str(e.cause).lower():
+            return {"error": "This site requires a card PIN, and this card has none set. "
+                             "Set one with scripts/card_pin.py, then try again.",
+                    "name": "NotAllowedError", "hint": "set_pin"}
         if e.code == ClientError.ERR.BAD_REQUEST:
             return {"error": f"bad request: {e.cause}", "name": "SecurityError"}
         return {"error": f"{e.code.name}: {e.cause}", "name": "NotAllowedError"}
@@ -165,7 +169,7 @@ def log(req, out):
     try:
         d = Path.home() / "Library/Logs/Cryptnox"
         d.mkdir(parents=True, exist_ok=True)
-        outcome = {k: out[k] for k in ("reader", "card", "fallback", "why", "error", "name", "need") if k in out}
+        outcome = {k: out[k] for k in ("reader", "card", "fallback", "why", "error", "name", "need", "hint") if k in out}
         if "id" in out:
             outcome["credential"] = out["id"][:12] + "…"
         with open(d / "native-host.log", "a") as f:

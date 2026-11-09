@@ -10,3 +10,4 @@ button:disabled { opacity: .45; cursor: default; }
 input { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #8886; width: 100%; box-sizing: border-box; margin-top: 4px; }
 label { font-size: 13px; }
 .row { display: flex; align-items: center; gap: 8px; }
+.err { color: #d14343; }

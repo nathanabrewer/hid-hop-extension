@@ -34,6 +34,14 @@ $('use').onclick = async () => {
     return;
   }
   if (r && r.fallback) { $('status').textContent = r.why || 'Handing back to the browser.'; }
+  if (r && r.error) {
+    // Say why before the site gets its error; closing the window delivers it.
+    $('status').textContent = r.error; $('status').className = 'err';
+    $('use').hidden = $('other').hidden = true;
+    $('cancel').disabled = false; $('cancel').textContent = 'Close';
+    $('cancel').onclick = () => finish(r);
+    return;
+  }
   finish(r);
 };
 $('pin').onkeydown = e => { if (e.key === 'Enter') $('use').click(); };

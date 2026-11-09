@@ -176,33 +176,36 @@ class NeedPin(Exception):
 
 
 # ------------------------------------------------------------ authenticator
+def make_client(dev, origin, pin=None):
+    """A WebAuthn client for one origin over a card. On NFC the card being
+    on the reader is user presence, so there is nothing to prompt for."""
+    from fido2.client import DefaultClientDataCollector, Fido2Client, UserInteraction
+
+    class UI(UserInteraction):
+        def prompt_up(self):
+            pass
+
+        def request_pin(self, permissions, rp_id):
+            if pin is None:
+                raise NeedPin()
+            return pin
+
+        def request_uv(self, permissions, rp_id):
+            return True
+
+    return Fido2Client(dev, DefaultClientDataCollector(origin), user_interaction=UI())
+
+
 class CardAuthenticator:
     """WebAuthn client over the card: a browser's job, done for one origin."""
 
     def __init__(self, reader, speak=False):
         self.reader, self.speak = reader, speak
 
-    def _client(self, dev, origin, pin):
-        from fido2.client import DefaultClientDataCollector, Fido2Client, UserInteraction
-
-        class UI(UserInteraction):
-            def prompt_up(self):
-                pass         # NFC: the card being on the reader is presence
-
-            def request_pin(self, permissions, rp_id):
-                if pin is None:
-                    raise NeedPin()
-                return pin
-
-            def request_uv(self, permissions, rp_id):
-                return True
-
-        return Fido2Client(dev, DefaultClientDataCollector(origin), user_interaction=UI())
-
     def _run(self, origin, pin, fn):
         if not self.reader.wait(CARD_WAIT_S, self.speak):
             raise CardError("no card placed on the reader")
-        return self.reader.ctap(lambda dev: fn(self._client(dev, origin, pin)))
+        return self.reader.ctap(lambda dev: fn(make_client(dev, origin, pin)))
 
     def info(self):
         from fido2.ctap2 import Ctap2

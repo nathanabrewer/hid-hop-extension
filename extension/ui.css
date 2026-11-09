@@ -1,0 +1,12 @@
+:root { color-scheme: light dark; --accent: #6b5bd6; }
+body { font: 14px/1.45 -apple-system, system-ui, sans-serif; margin: 0; padding: 18px 20px; }
+h1 { font-size: 17px; margin: 0 0 6px; }
+.site { font-size: 15px; font-weight: 600; margin: 0 0 10px; word-break: break-all; }
+.muted { opacity: .7; } .ok { color: #1e9e62; }
+.buttons { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+button { font: inherit; font-weight: 600; padding: 9px 12px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+button.ghost { background: transparent; color: inherit; border: 1px solid #8884; }
+button:disabled { opacity: .45; cursor: default; }
+input { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #8886; width: 100%; box-sizing: border-box; margin-top: 4px; }
+label { font-size: 13px; }
+.row { display: flex; align-items: center; gap: 8px; }

@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Cryptnox card for passkeys",
+  "version": "0.1.0",
+  "description": "Use a FIDO2 card in a USB NFC/smart-card reader for passkeys and security-key sign-in on any site.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApyepKPh6HoEVsxqSLt7vy25fGZ8WE9YlVI66mLo2oAejivsmZGlU4amPNtZQq0ZKLuipAb31hN0yUymXRXZWrA1t2NdreLZ/ewB9PrewdQfvdoZJbnLqJGC2WkB7KgH97nqcO0a6WGWyZXq0PNOw/QiaKIAfZJMpGWXSzKsys/ty2kHkzARMytwMDn17Xu/XWcDPIAGXcXLv7QWe5WByBWGWr0ce5q53+kpszPlHrZYe3/HlXBq/cTWun4ZU/N3rZyPm6bqUOH06Yj8//CJbDSzBl1Yzk0MOytDofQ+j8yHVE5qPOxnNJiHdRkKHHIewE5ww3xbGkPJmsAkVrSP7+QIDAQAB",
+  "permissions": ["nativeMessaging", "storage"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Cryptnox card", "default_popup": "popup.html" },
+  "content_scripts": [
+    { "matches": ["https://*/*", "http://localhost/*", "http://*.localhost/*"],
+      "js": ["inject.js"], "run_at": "document_start", "all_frames": true, "world": "MAIN" },
+    { "matches": ["https://*/*", "http://localhost/*", "http://*.localhost/*"],
+      "js": ["bridge.js"], "run_at": "document_start", "all_frames": true }
+  ]
+}

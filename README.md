@@ -73,6 +73,38 @@ open http://localhost:8768/          # helper defaults to localhost:8767 (?helpe
 | Chrome on macOS can't use the card for WebAuthn by itself (no PC/SC FIDO transport) | to verify (`chrome://device-log`) |
 | Windows Chrome/Edge use it natively via `webauthn.dll` | to verify |
 
+## Any site: the Chrome/Edge extension (built, 2026-11-09)
+
+`extension/` makes the card usable for passkeys and security keys on **any
+site** in Chrome, Edge, Brave or Chromium on macOS, with no driver and no
+Apple entitlement. It wraps `navigator.credentials`. When a site asks and a
+reader is connected, a small window names the site and offers **Use Cryptnox
+card**, **Use another method** (the browser's normal flow) or **Cancel**. The
+click is the approval, so a card left on the reader can't be used silently.
+The origin comes from Chrome (`sender.origin`), not the page. A native
+messaging host (`helper/native_host.py`) talks to the card over PC/SC.
+Passkey autofill (conditional mediation) stays with the browser. If the card
+has no credential for the site, the browser takes over.
+
+```sh
+scripts/install_native_host.sh       # host -> ~/Library/Application Support/Cryptnox/native-host
+# chrome://extensions -> Developer mode -> Load unpacked -> extension/
+.venv/bin/python tests/ext_site.py   # a plain WebAuthn site on http://localhost:18770
+```
+
+The host is installed outside `~/Documents` on purpose: macOS privacy
+protection blocks processes started by the browser from reading it
+("Operation not permitted").
+
+Verified in Playwright Chromium with a software card (`tests/ext_browser_test.py`):
+the site's server accepted the registration and the sign-in; the page saw a
+real `PublicKeyCredential` (transports `nfc`, ES256 public key); closing the
+window gave the site `NotAllowedError`. Real card in real Chrome: to verify.
+
+Making every browser and app see the card (a virtual USB FIDO key) needs
+Apple's restricted `com.apple.developer.hid.virtual.device` entitlement; see
+`docs/macos-virtual-hid.md`.
+
 ## Why the card is harder
 
 Status: **K** = known from our own work · **V** = to verify early in this

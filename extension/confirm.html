@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cryptnox card</title>
+<link rel="stylesheet" href="ui.css">
+</head>
+<body>
+  <h1 id="title">Sign in with your card?</h1>
+  <p class="site" id="site"></p>
+  <p id="card" class="muted"></p>
+  <div id="pinRow" hidden>
+    <label for="pin">Card PIN</label>
+    <input id="pin" type="password" autocomplete="off" inputmode="numeric">
+  </div>
+  <p id="status" class="muted" role="status"></p>
+  <div class="buttons">
+    <button id="use">Use Cryptnox card</button>
+    <button id="other" class="ghost">Use another method</button>
+    <button id="cancel" class="ghost">Cancel</button>
+  </div>
+  <script src="confirm.js"></script>
+</body>
+</html>

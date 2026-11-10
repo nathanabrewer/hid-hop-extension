@@ -55,14 +55,20 @@
   <div class="grid">
     <div>
       <div class="card">
-        <h2>1 · Card reader</h2>
-        <div class="kv">
+        <h2>1 · Card</h2>
+        <div class="row" style="margin:0 0 8px"><span class="muted">card via</span>
+          <select id="mode">
+            <option value="helper">Cryptnox helper (Mac, USB reader)</option>
+            <option value="browser">This browser (tap the card: iPhone, Windows)</option>
+          </select></div>
+        <div class="kv" id="helperKv">
           <span>helper</span><span id="helperState" class="muted">checking…</span>
           <span>reader</span><span id="readerName" class="muted">—</span>
           <span>card</span><span id="cardState" class="muted">—</span>
           <span>FIDO</span><span id="fidoInfo" class="muted">—</span>
         </div>
-        <p class="muted" style="font-size:12.5px;margin:8px 0 0">The browser can't reach a card in a USB reader for WebAuthn on macOS, so the Cryptnox helper (<code>helper/cryptnox_helper.py</code>, localhost:8767) talks to it over PC/SC. Placing the card on the reader is the FIDO presence gesture.</p>
+        <p class="muted" id="browserNote" style="font-size:12.5px;margin:8px 0 0" hidden>The browser talks to the card itself (on iPhone: tap it at the top of the phone when asked). The tap gets a session: this page makes a non-extractable WebCrypto P-256 key, the sign-in commits to it, and the page signs each request with it until the time limit or Close. There is no "card still present" check in this mode; tap again for a new session.</p>
+        <p class="muted" id="helperNote" style="font-size:12.5px;margin:8px 0 0">The browser can't reach a card in a USB reader for WebAuthn on macOS, so the Cryptnox helper (<code>helper/cryptnox_helper.py</code>, localhost:8767) talks to it over PC/SC. Placing the card on the reader is the FIDO presence gesture.</p>
       </div>
 
       <div class="card">
@@ -173,12 +179,99 @@ class CardHelper {
     }
   }
 }
-const card = new CardHelper();
+// ---------- the browser itself as the card's client ("tap to get a session")
+// Speaks the same session messages as the helper, so the rest of the page is
+// unchanged. Sign-in uses navigator.credentials (on iPhone Safari: the NFC tap
+// sheet). The session key is a non-extractable WebCrypto key: page code can
+// sign with it but can't read it out. Its rules (issued nonce/created, origin)
+// are checked here in the page, so they guard against bugs, not against
+// hostile script on this page, which could call sign() itself.
+const b64u = b => b64(b).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const le = (n, bytes) => { const b = new Uint8Array(bytes); const dv = new DataView(b.buffer); bytes === 4 ? dv.setUint32(0, n, true) : dv.setBigUint64(0, BigInt(n), true); return b; };
+const cat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let i = 0; for (const p of parts) { out.set(p, i); i += p.length; } return out; };
+class BrowserSigner {
+  constructor() { this.reset(); }
+  reset() { this.key = null; this.sid = null; this.active = false; this.counter = 0; this.issued = null; this.lastCreated = 0; this.expires = 0; }
+  issue() {
+    this.counter++; this.lastCreated = Math.max(Math.floor(Date.now() / 1000), this.lastCreated);
+    this.issued = { nonce: this.counter, created: this.lastCreated };
+    return cat(le(this.counter, 4), le(this.lastCreated, 8));
+  }
+  async call(op, body = new Uint8Array()) {
+    const none = new Uint8Array();
+    if (op === 0x07) return [0, new Uint8Array([this.active ? 1 : 0])];
+    if (op === 0x06) { this.reset(); return [0, none]; }
+    if (op === 0x01) {
+      this.reset();
+      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+      this.key = kp.privateKey;
+      const raw = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+      this.sid = crypto.getRandomValues(new Uint8Array(8));
+      return [0, cat(this.sid, raw.slice(1))];
+    }
+    if (op === 0x02) {
+      if (!this.key) return [2, none];
+      const ttl = new DataView(body.buffer, body.byteOffset).getUint32(1 + body[0], true);
+      this.active = true; this.expires = Date.now() + ttl * 1000;
+      return [0, cat(le(ttl, 4), new TextEncoder().encode(location.origin))];
+    }
+    if (!this.active) return [2, none];
+    if (Date.now() > this.expires) { this.reset(); return [4, none]; }
+    if (op === 0x03) return [0, cat(this.issue(), this.sid)];
+    if (op === 0x08) {
+      const text = new TextDecoder().decode(body), params = text.split('\n').pop();
+      const f = Object.fromEntries([...params.matchAll(/;([a-z]+)=(?:"([^"]*)"|(\d+))/g)].map(m => [m[1], m[2] ?? m[3]]));
+      if (!this.issued || f.nonce !== String(this.issued.nonce) || f.created !== String(this.issued.created) || f.keyid !== hex(this.sid)) return [5, none];
+      const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, this.key, body));
+      return [0, cat(sig, this.issue())];
+    }
+    return [1, none];
+  }
+  // navigator.credentials with the server's JSON options; returns WebAuthn JSON.
+  async webauthn(kind, pk) {
+    const buf = s => b64urlBytes(s).buffer;
+    const ids = list => (list || []).map(c => ({ ...c, id: buf(c.id) }));
+    let cred;
+    if (kind === 'create') {
+      const o = PublicKeyCredential.parseCreationOptionsFromJSON ? PublicKeyCredential.parseCreationOptionsFromJSON(pk)
+        : { ...pk, challenge: buf(pk.challenge), user: { ...pk.user, id: buf(pk.user.id) }, excludeCredentials: ids(pk.excludeCredentials) };
+      cred = await navigator.credentials.create({ publicKey: o });
+    } else {
+      const o = PublicKeyCredential.parseRequestOptionsFromJSON ? PublicKeyCredential.parseRequestOptionsFromJSON(pk)
+        : { ...pk, challenge: buf(pk.challenge), allowCredentials: ids(pk.allowCredentials) };
+      cred = await navigator.credentials.get({ publicKey: o });
+    }
+    if (cred.toJSON) return cred.toJSON();
+    const r = cred.response, out = { id: cred.id, rawId: b64u(cred.rawId), type: cred.type,
+      authenticatorAttachment: cred.authenticatorAttachment, clientExtensionResults: cred.getClientExtensionResults() };
+    out.response = kind === 'create'
+      ? { clientDataJSON: b64u(r.clientDataJSON), attestationObject: b64u(r.attestationObject) }
+      : { clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature),
+          ...(r.userHandle ? { userHandle: b64u(r.userHandle) } : {}) };
+    return out;
+  }
+}
+
+const helperCard = new CardHelper(), browserCard = new BrowserSigner();
+const q = new URLSearchParams(location.search);
+let mode = q.get('mode') || (location.hostname === 'localhost' ? 'helper' : 'browser');
+let card = mode === 'browser' ? browserCard : helperCard;
+const signer = () => mode === 'browser' ? 'page signer' : 'helper';
+function setMode(m) {
+  if (session) { card.call(0x06); session = null; issued = null; showSession(); }
+  mode = m; card = m === 'browser' ? browserCard : helperCard;
+  $('mode').value = m;
+  // .kv sets display:grid, which beats the hidden attribute.
+  for (const id of ['helperKv', 'helperNote']) $(id).style.display = m === 'browser' ? 'none' : '';
+  $('browserNote').style.display = m === 'browser' ? '' : 'none';
+  $('browserNote').hidden = false;
+}
 let session = null;   // {sid, origin, expires, signed}
 let issued = null;    // nonce + created the helper pre-issued for the next request
 let last = null;      // last signed request (for replay)
 
 async function pollHelper() {
+  if (mode === 'browser') return;
   try {
     const st = await (await fetch(HELPER + '/status')).json();
     $('helperState').textContent = 'running'; $('helperState').className = 'ok';
@@ -195,13 +288,15 @@ async function pollHelper() {
     $('helperState').textContent = 'not running: start helper/cryptnox_helper.py'; $('helperState').className = 'no';
   }
 }
-setInterval(pollHelper, 1000); pollHelper();
+setInterval(pollHelper, 1000);
+$('mode').onchange = () => setMode($('mode').value);
+setMode(mode); pollHelper();
 
 // ---------- sign-in that opens a session
 $('bRegister').onclick = async () => {
   try {
     const opts = await (await fetch('/api/register/begin', { method: 'POST' })).json();
-    $('cardState').textContent = 'place the card on the reader now…';
+    if (mode === 'helper') $('cardState').textContent = 'place the card on the reader now…';
     const cred = await card.webauthn('create', opts.publicKey);
     const r = await (await fetch('/api/register/complete', { method: 'POST', body: JSON.stringify(cred) })).json();
     exchange({ title: 'Register passkey', ok: r.ok, note: r.ok ? 'Passkey registered with the local service.' : JSON.stringify(r) });
@@ -224,20 +319,22 @@ $('bOpen').onclick = async () => {
     new DataView(body.buffer).setUint32(1 + nonce.length, ttl, true);
     body.set(cdj, 5 + nonce.length);
     [st, r] = await card.call(0x02, body);                     // ACTIVATE
-    if (st) throw new Error('helper refused to activate: ' + ERR[st]);
+    if (st) throw new Error(signer() + ' refused to activate: ' + ERR[st]);
     const origin = new TextDecoder().decode(r.slice(4));
     const fin = await (await fetch('/api/session/finish', { method: 'POST', body: JSON.stringify({ sid, assertion: a }) })).json();
     if (!fin.ok) throw new Error(fin.error || 'server refused the sign-in');
     session = { sid, origin, expires: Date.now() + ttl * 1000, signed: 0 };
     issued = null;
     showSession();
-    exchange({ title: 'Session opened', ok: true, note: `Card session ${sid} for ${origin}; server trusts its key for ${ttl} s, while the card stays on the reader.` });
+    exchange({ title: 'Session opened', ok: true, note: mode === 'browser'
+      ? `Tap session ${sid} for ${origin}: the card vouched for this page's key; the server trusts it for ${ttl} s.`
+      : `Card session ${sid} for ${origin}; server trusts its key for ${ttl} s, while the card stays on the reader.` });
   } catch (e) { exchange({ title: 'Open session', ok: false, note: e.message }); }
 };
 
 $('bClose').onclick = async () => {
   const [st] = await card.call(0x06);
-  exchange({ title: 'Close session', ok: st === 0, note: 'The helper wiped the session key.' });
+  exchange({ title: 'Close session', ok: st === 0, note: `The ${signer()} wiped the session key.` });
   session = null; issued = null; showSession();
 };
 
@@ -268,7 +365,7 @@ async function signedFetch(method, path, body, opts = {}) {
   if (!issued || Date.now() - issued.at > 20000) {
     const host = new Uint8Array(8); new DataView(host.buffer).setBigUint64(0, BigInt(Math.floor(Date.now() / 1000)), true);
     [st, r] = await card.call(0x03, host);                     // BEGIN
-    if (st) { issued = null; throw new Error('helper refused to begin: ' + ERR[st]); }
+    if (st) { issued = null; throw new Error(signer() + ' refused to begin: ' + ERR[st]); }
     const dv = new DataView(r.buffer, r.byteOffset);
     issued = { nonce: dv.getUint32(0, true), created: Number(dv.getBigUint64(4, true)), keyid: hex(r.slice(12, 20)), at: Date.now() };
   }
@@ -284,7 +381,7 @@ async function signedFetch(method, path, body, opts = {}) {
   t0 = performance.now();
   [st, r] = await card.call(0x08, new TextEncoder().encode(base));  // SIGN (whole base, one message)
   t.sign = performance.now() - t0;
-  if (st) { issued = null; throw new Error('helper refused to sign: ' + ERR[st]); }
+  if (st) { issued = null; throw new Error(signer() + ' refused to sign: ' + ERR[st]); }
   const next = new DataView(r.buffer, r.byteOffset);
   issued = { nonce: next.getUint32(64, true), created: Number(next.getBigUint64(68, true)), keyid, at: Date.now() };
   r = r.slice(0, 64);
@@ -344,13 +441,13 @@ document.querySelectorAll('[data-atk]').forEach(b => b.onclick = async () => {
     }
     if (a === 'nonce') {
       try { await signedFetch('POST', '/api/transfer', new TextEncoder().encode('{"amount":1}'), { ownNonce: true }); }
-      catch (e) { return exchange({ title: 'Attack: page picks its own nonce', ok: true, note: `Refused by the helper — ${e.message}. It only signs the nonce and time it issued.` }); }
-      return exchange({ title: 'Attack: page picks its own nonce', ok: false, note: 'The helper signed it (unexpected).' });
+      catch (e) { return exchange({ title: 'Attack: page picks its own nonce', ok: true, note: `Refused by the ${signer()} — ${e.message}. It only signs the nonce and time it issued.` }); }
+      return exchange({ title: 'Attack: page picks its own nonce', ok: false, note: `The ${signer()} signed it (unexpected).` });
     }
     if (a === 'afterclose') {
       await card.call(0x06); session = null; issued = null; showSession();
       try { await signedFetch('POST', '/api/transfer', new TextEncoder().encode('{"amount":1}')); }
-      catch (e) { return exchange({ title: 'Attack: sign after the session closed', ok: true, note: `Refused by the helper — ${e.message}.` }); }
+      catch (e) { return exchange({ title: 'Attack: sign after the session closed', ok: true, note: `Refused by the ${signer()} — ${e.message}.` }); }
       return exchange({ title: 'Attack: sign after close', ok: false, note: 'Signed (unexpected).' });
     }
     // tamper: sign a real transfer, change what's sent
@@ -387,7 +484,7 @@ function exchange({ title, req, res, ok, note, expectFail }) {
   if (req) {
     const shownBody = req.body.length > 600 ? new TextDecoder().decode(req.body.slice(0, 300)) + ` … (${fmtBytes(req.body.length)})` : new TextDecoder().decode(req.body);
     html += `<details><summary>request headers &amp; body</summary><div class="mono">${esc(req.method + ' ' + req.path)}\n${Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).map(esc).join('\n')}\n\n${esc(shownBody)}</div></details>`;
-    if (req.base) html += `<details><summary>what the helper signed (RFC 9421 signature base)</summary><div class="mono">${esc(req.base)}</div></details>`;
+    if (req.base) html += `<details><summary>what was signed (RFC 9421 signature base)</summary><div class="mono">${esc(req.base)}</div></details>`;
   }
   if (res && res.json.result) html += `<details open><summary>response</summary><div class="mono">${esc(JSON.stringify(res.json.result, null, 1))}</div></details>`;
   box.insertAdjacentHTML('afterbegin', html + '</div>');
@@ -467,7 +564,7 @@ function drawBench() {
     const helperT = results[s].map(r => r.begin + r.sign);
     return `<tr><td>${fmtBytes(s)}</td><td>${results[s].length}</td><td>${ms(pct(tot, .5))}</td><td>${ms(pct(tot, .95))}</td><td>${ms(pct(helperT, .5))}</td><td>${ms(meds[i]['sign'])}</td><td>${ms(meds[i]['digest'])}</td><td>${ms(meds[i]['server'])}</td><td>${(1000 / pct(tot, .5)).toFixed(1)}</td></tr>`;
   }).join('');
-  $('benchTable').innerHTML = `<tr><th>payload</th><th>n</th><th>total p50</th><th>total p95</th><th>helper p50</th><th>sign p50</th><th>digest p50</th><th>server p50</th><th>req/s</th></tr>${rows}`;
+  $('benchTable').innerHTML = `<tr><th>payload</th><th>n</th><th>total p50</th><th>total p95</th><th>signer p50</th><th>sign p50</th><th>digest p50</th><th>server p50</th><th>req/s</th></tr>${rows}`;
 }
 function niceStep(max) { const raw = max / 5, p = 10 ** Math.floor(Math.log10(raw)); return [1, 2, 5, 10].map(m => m * p).find(s => s >= raw); }
 

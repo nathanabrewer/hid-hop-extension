@@ -22,6 +22,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
@@ -32,13 +33,17 @@ from fido2.webauthn import (AuthenticationResponse, PublicKeyCredentialRpEntity,
                             PublicKeyCredentialUserEntity, RegistrationResponse)
 
 PORT = int(os.environ.get("CONSOLE_PORT", "8766"))
-ORIGIN = f"http://localhost:{PORT}"
+# The page's origin as the browser sees it. Behind an HTTPS proxy (e.g.
+# `tailscale serve`, to reach it from a phone) set CONSOLE_ORIGIN to the
+# public origin; the WebAuthn RP ID is its host name.
+ORIGIN = os.environ.get("CONSOLE_ORIGIN", f"http://localhost:{PORT}").rstrip("/")
+RP_ID = urlparse(ORIGIN).hostname
 TAG = b"hidhop-session-v1"
 MAX_SKEW_S = 300
 COMPONENTS = ("@method", "@target-uri", "content-digest", "content-type")
 HERE = Path(__file__).resolve().parent
 
-rp = Fido2Server(PublicKeyCredentialRpEntity(id="localhost", name="HID-HOP signing console"),
+rp = Fido2Server(PublicKeyCredentialRpEntity(id=RP_ID, name="Cryptnox signing console"),
                  verify_origin=lambda o: o == ORIGIN)
 lock = threading.Lock()
 creds = []                 # registered FIDO2 credentials

@@ -11,12 +11,32 @@ const native = msg => new Promise(resolve => chrome.runtime.sendNativeMessage(HO
 // WebAuthn's own rule: https, or http on localhost.
 const secureOrigin = o => /^https:\/\//.test(o || '') || /^http:\/\/([a-z0-9-]+\.)*localhost(:\d+)?$/.test(o || '');
 
+// The site a setting applies to: the registrable domain, approximated as the
+// last two labels (three under two-letter country codes such as co.uk).
+function siteOf(origin) {
+  let host; try { host = new URL(origin).hostname; } catch { return ''; }
+  const l = host.split('.');
+  if (l.length > 2 && l[l.length - 1].length === 2 && /^(co|com|org|net|gov|ac|edu)$/.test(l[l.length - 2])) return l.slice(-3).join('.');
+  return l.slice(-2).join('.');
+}
+
 async function handle(msg, sender) {
-  const { enabled } = await chrome.storage.local.get({ enabled: true });
+  const { enabled, keySites } = await chrome.storage.local.get({ enabled: true, keySites: [] });
   const origin = sender.origin;
-  if (!enabled || !secureOrigin(origin) || !['create', 'get'].includes(msg.op)) return { fallback: true };
+  const site = siteOf(origin);
+  // Whatever the browser ends up handling, tell the page whether this site may use security keys.
+  const fallback = { fallback: true, ...(keySites.includes(site) ? { allowKeys: true } : {}) };
+  if (secureOrigin(origin) && msg.publicKey) {
+    const pk = msg.publicKey;
+    chrome.storage.session.set({ ['asked:' + site]: { op: msg.op, at: Date.now(), hints: pk.hints || null,
+      attachment: pk.authenticatorSelection ? pk.authenticatorSelection.authenticatorAttachment || null : null,
+      residentKey: pk.authenticatorSelection ? pk.authenticatorSelection.residentKey || null : null,
+      userVerification: (pk.authenticatorSelection && pk.authenticatorSelection.userVerification) || pk.userVerification || null,
+      transports: (pk.allowCredentials || []).map(d => d.transports || null) } });
+  }
+  if (!enabled || !secureOrigin(origin) || !['create', 'get'].includes(msg.op)) return fallback;
   const st = await native({ op: 'status' });
-  if (!st || !st.reader) return { fallback: true };     // no reader (or no host): browser as usual
+  if (!st || !st.reader) return fallback;     // no reader (or no host): browser as usual
   const id = crypto.randomUUID();
   const params = new URLSearchParams({ id, op: msg.op, origin, card: st.card ? '1' : '0' });
   const result = new Promise(resolve => waiting.set(id, { resolve }));
@@ -25,11 +45,12 @@ async function handle(msg, sender) {
   waiting.get(id).windowId = win.id;
   const out = await result;
   chrome.storage.session.remove('req:' + id);
-  return out;
+  return out && out.fallback ? { ...out, ...fallback } : out;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'webauthn') { handle(msg, sender).then(reply, () => reply({ fallback: true })); return true; }
+  if (msg.type === 'site-of') { reply(siteOf(msg.origin)); return; }
   if (msg.type === 'confirm-result' && waiting.has(msg.id)) {
     const w = waiting.get(msg.id); waiting.delete(msg.id);
     w.resolve(msg.result);

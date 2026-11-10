@@ -5,6 +5,11 @@
   <h1>Cryptnox card</h1>
   <label class="row"><input id="enabled" type="checkbox" style="width:auto;margin:0"> Offer the card for passkeys and security keys</label>
   <p id="state" class="muted"></p>
+  <hr>
+  <h1 id="siteTitle">This site</h1>
+  <label class="row"><input id="allowKeys" type="checkbox" style="width:auto;margin:0"> Let this site use my security key (HID-HOP dongle, USB/NFC keys)</label>
+  <p class="muted">Some sites ask the browser to offer only passkeys built into this computer or phone. This lifts that limit here, nothing else.</p>
+  <p id="asked" class="muted"></p>
   <script src="popup.js"></script>
 </body>
 </html>

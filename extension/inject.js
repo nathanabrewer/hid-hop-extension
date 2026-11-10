@@ -30,13 +30,14 @@
       rp: pk.rp, user: { ...pk.user, id: b64u(pk.user.id) }, challenge: b64u(pk.challenge),
       pubKeyCredParams: pk.pubKeyCredParams, timeout: pk.timeout, excludeCredentials: descriptors(pk.excludeCredentials),
       authenticatorSelection: pk.authenticatorSelection, attestation: pk.attestation, extensions: jsonExtensions(pk.extensions),
+      hints: pk.hints,
     };
   }
   function requestJSON(pk) {
     return {
       challenge: b64u(pk.challenge), timeout: pk.timeout, rpId: pk.rpId || location.hostname,
       allowCredentials: descriptors(pk.allowCredentials), userVerification: pk.userVerification,
-      extensions: jsonExtensions(pk.extensions),
+      extensions: jsonExtensions(pk.extensions), hints: pk.hints,
     };
   }
 
@@ -73,6 +74,34 @@
     return Object.setPrototypeOf(cred, PublicKeyCredential.prototype);
   }
 
+
+  // The site may limit which authenticators the browser offers: "platform"
+  // (built into this device) or the "client-device" hint hide USB and NFC
+  // security keys, and stored credentials can be limited to transport
+  // "internal". On sites where the user turned on "allow security keys", the
+  // extension says so (allowKeys) and only those limits are lifted; the
+  // challenge, user, algorithms and verification requirement are passed on
+  // unchanged. Copies are made, so the page's own options object is untouched.
+  function relax(kind, options) {
+    const pk = { ...options.publicKey };
+    const lifted = [];
+    if (Array.isArray(pk.hints) && pk.hints.includes('client-device')) {
+      pk.hints = pk.hints.filter(h => h !== 'client-device'); lifted.push('hint client-device');
+    }
+    if (kind === 'create' && pk.authenticatorSelection && pk.authenticatorSelection.authenticatorAttachment === 'platform') {
+      pk.authenticatorSelection = { ...pk.authenticatorSelection };
+      delete pk.authenticatorSelection.authenticatorAttachment; lifted.push('authenticatorAttachment platform');
+    }
+    if (kind === 'get' && Array.isArray(pk.allowCredentials)) {
+      pk.allowCredentials = pk.allowCredentials.map(d => {
+        if (!d.transports || d.transports.some(t => t !== 'internal' && t !== 'hybrid')) return d;
+        lifted.push('internal-only transports'); const { transports, ...rest } = d; return rest;
+      });
+    }
+    if (lifted.length) console.info('[HID-HOP] security keys allowed on this site; lifted:', lifted.join(', '));
+    return { ...options, publicKey: pk };
+  }
+
   let seq = 0;
   const pending = new Map();
   window.addEventListener('message', e => {
@@ -93,7 +122,8 @@
     let res;
     try { res = await ask(kind, kind === 'create' ? creationJSON(pk) : requestJSON(pk)); }
     catch { return null; }
-    if (!res || res.fallback) return null;
+    if (!res) return null;
+    if (res.fallback) return res;   // may carry allowKeys (see relax)
     if (res.error) throw new DOMException(res.error, res.name || 'NotAllowedError');
     return credential(kind, res);
   }
@@ -111,8 +141,9 @@
       const k = challengeKey(options);
       if (k && offered.has(k)) return native[kind].call(real, options);
       const mine = await route(kind, options);
-      if (mine) return mine;
+      if (mine && !mine.fallback) return mine;
       if (k) offered.add(k);
+      if (mine && mine.allowKeys) options = relax(kind, options);
       // "Use another method": whatever is underneath, which may be a
       // password manager's handler (1Password defines create/get on the
       // container as non-configurable accessors) or the browser's own.

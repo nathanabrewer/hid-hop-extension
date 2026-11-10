@@ -11,6 +11,8 @@
     { "matches": ["https://*/*", "http://localhost/*", "http://*.localhost/*"],
       "js": ["inject.js"], "run_at": "document_start", "all_frames": true, "world": "MAIN" },
     { "matches": ["https://*/*", "http://localhost/*", "http://*.localhost/*"],
-      "js": ["bridge.js"], "run_at": "document_start", "all_frames": true }
+      "js": ["bridge.js"], "run_at": "document_start", "all_frames": true },
+    { "matches": ["https://*/*", "http://*/*"],
+      "js": ["fieldguard.js"], "run_at": "document_start", "all_frames": true, "match_origin_as_fallback": true }
   ]
 }

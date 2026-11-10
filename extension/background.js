@@ -2,6 +2,7 @@
 // chooses in a small window that names the site, so a card left on the
 // reader can't be used silently by whatever page is open.
 const HOST = 'com.hidhop.cryptnox';
+importScripts('fieldguard-bg.js');   // toolbar badge for the focused field (see fieldguard.js)
 const waiting = new Map();   // request id -> { resolve, windowId }
 
 const native = msg => new Promise(resolve => chrome.runtime.sendNativeMessage(HOST, msg, r =>

@@ -22,6 +22,7 @@ except ImportError:
 
 class FakeReader:
     name, atr, info = "Fake NFC", b"\x3b", {"versions": ["FIDO_2_0"]}
+    readers = ["Fake NFC"]
 
     def __init__(self):
         self.present = threading.Event()

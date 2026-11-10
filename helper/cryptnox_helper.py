@@ -78,22 +78,30 @@ def say(text, enabled):
 
 # --------------------------------------------------------------- the reader
 class Reader:
-    """Watches one PC/SC reader for card placement and runs CTAP on the card.
+    """Watches every PC/SC reader (optionally filtered by name) for card
+    placement, and runs CTAP on the card.
 
     Presence comes from SCardGetStatusChange, so placement and removal are
-    seen within ~0.3 s without touching the card. `on_removed` fires on
-    every removal; the session uses it to end itself.
+    seen within ~0.3 s without touching the card. With several readers, the
+    first one holding a card is used; readers plugged in or out are picked up
+    within a second. `on_removed` fires on every removal; the session uses it
+    to end itself.
     """
 
     def __init__(self, name_filter="", on_removed=None):
         self.name_filter = name_filter
         self.on_removed = on_removed or (lambda: None)
-        self.name = None
+        self.name = None                 # the reader holding the card
+        self.readers = []                # all readers being watched
         self.present = threading.Event()
         self.atr = None
         self.lock = threading.Lock()     # one card conversation at a time
         self.info = None                 # CTAP2 GetInfo, cached per placement
         threading.Thread(target=self._watch, daemon=True).start()
+
+    def _list(self, s, ctx):
+        hr, names = s.SCardListReaders(ctx, [])
+        return sorted(n for n in (names or []) if self.name_filter in n) if hr == s.SCARD_S_SUCCESS else []
 
     def _watch(self):
         from smartcard import scard as s
@@ -102,42 +110,43 @@ class Reader:
                 hr, ctx = s.SCardEstablishContext(s.SCARD_SCOPE_USER)
                 if hr != s.SCARD_S_SUCCESS:
                     raise OSError(s.SCardGetErrorMessage(hr))
-                hr, names = s.SCardListReaders(ctx, [])
-                names = [n for n in (names or []) if self.name_filter in n]
+                names = self.readers = self._list(s, ctx)
                 if not names:
-                    self._set(None, False)
+                    self._set(None, None, False)
                     s.SCardReleaseContext(ctx)
                     time.sleep(1)
                     continue
-                self.name = names[0]
-                states = [(self.name, s.SCARD_STATE_UNAWARE)]
+                states = [(n, s.SCARD_STATE_UNAWARE) for n in names]
                 while True:
                     hr, states = s.SCardGetStatusChange(ctx, 300, states)
                     if hr == s.SCARD_E_TIMEOUT:
+                        if self._list(s, ctx) != names:
+                            break        # a reader was plugged in or out
                         continue
-                    if hr != s.SCARD_S_SUCCESS:
+                    if hr != s.SCARD_S_SUCCESS or any(st & s.SCARD_STATE_UNKNOWN for _, st, _ in states):
                         break            # reader unplugged or PC/SC restarted
-                    _, state, atr = states[0]
-                    if state & s.SCARD_STATE_UNKNOWN:
-                        break
-                    self._set(bytes(atr) if atr else None, bool(state & s.SCARD_STATE_PRESENT))
-                    states = [(self.name, state & ~s.SCARD_STATE_CHANGED)]
+                    held = [(n, atr) for n, st, atr in states if st & s.SCARD_STATE_PRESENT]
+                    if held:
+                        self._set(held[0][0], bytes(held[0][1]) if held[0][1] else None, True)
+                    else:
+                        self._set(None, None, False)
+                    states = [(n, st & ~s.SCARD_STATE_CHANGED) for n, st, _ in states]
                 s.SCardReleaseContext(ctx)
             except Exception as e:  # keep watching whatever happens
                 note(f"reader watch: {type(e).__name__}: {e}")
-            self._set(None, False)
+            self._set(None, None, False)
             time.sleep(1)
 
-    def _set(self, atr, present):
+    def _set(self, name, atr, present):
         was = self.present.is_set()
         if present and not was:
-            self.atr, self.info = atr, None
+            self.name, self.atr, self.info = name, atr, None
             self.present.set()
-            note(f"card placed on {self.name} (ATR {atr.hex() if atr else '?'})")
+            note(f"card placed on {name.strip()} (ATR {atr.hex() if atr else '?'})")
         elif not present and was:
             self.present.clear()
             self.atr, self.info = None, None
-            note("card removed")
+            note(f"card removed from {self.name.strip() if self.name else 'the reader'}")
             self.on_removed()
 
     def wait(self, timeout, speak=False):
@@ -419,7 +428,9 @@ def make_handler(auth, session, reader, allowed):
                 err = str(e)
             with events_lock:
                 recent = list(events[-10:])
-            self.send(200, {"reader": reader.name, "card": reader.present.is_set(),
+            card = reader.present.is_set()
+            self.send(200, {"reader": (reader.name if card else ", ".join(reader.readers)) or None,
+                            "readers": reader.readers, "card": card,
                             "atr": reader.atr.hex() if reader.atr else None,
                             "fido": info, "fido_error": err,
                             "session": session.summary(), "events": recent})

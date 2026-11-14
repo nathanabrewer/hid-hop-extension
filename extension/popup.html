@@ -3,8 +3,9 @@
 <head><meta charset="utf-8"><link rel="stylesheet" href="ui.css"><style>body{width:280px}</style></head>
 <body>
   <h1>Phone</h1>
-  <p id="phone" class="muted"></p>
+  <ul id="status" class="status"></ul>
   <button id="pair" class="ghost" style="width:100%">Pair with my phone</button>
+  <p class="fine">The browser cannot hear the phone after pairing, so this shows what was sent, not whether the phone is listening.</p>
   <hr>
   <h1>Cryptnox card</h1>
   <label class="row"><input id="enabled" type="checkbox" style="width:auto;margin:0"> Offer the card for passkeys and security keys</label>
@@ -14,6 +15,7 @@
   <label class="row"><input id="allowKeys" type="checkbox" style="width:auto;margin:0"> Let this site use my security key (HID-HOP dongle, USB/NFC keys)</label>
   <p class="muted">Some sites ask the browser to offer only passkeys built into this computer or phone. This lifts that limit here, nothing else.</p>
   <p id="asked" class="muted"></p>
+  <script src="status.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -147,6 +147,17 @@ def wait_for(pred, since, timeout=4.0):
     return None
 
 
+def wait_text(page, selector, pred, timeout=8.0):
+    """Polls an element's text. (Extension pages forbid eval, which rules out wait_for_function.)"""
+    end = time.time() + timeout
+    while time.time() < end:
+        text = page.inner_text(selector)
+        if pred(text):
+            return text
+        page.wait_for_timeout(100)
+    return page.inner_text(selector)
+
+
 def expected(origin_host, scheme="http", port=PORT):
     labels = origin_host.split(".")
     names = [f"{origin_host}:{port}"] + [".".join(labels[-k:]) for k in (4, 3, 2) if k < len(labels) or k == len(labels)]
@@ -170,6 +181,7 @@ with sync_playwright() as p:
     pg = ctx.new_page(); pg.goto(f"http://{HOST}:{PORT}/"); pg.wait_for_timeout(600)
     pg.click("#user"); pg.wait_for_timeout(900)
     check("unpaired browser sends nothing", not msgs and not bad_lines, f"{len(msgs)} {bad_lines[:1]}")
+    check("unpaired: the toolbar icon's title says so", "not paired" in sw.evaluate("chrome.action.getTitle({})"))
 
     # ---- pairing: keys are taken only after Start, by key position, and answered with a hello
     pair = ctx.new_page(); pair.goto(f"chrome-extension://{ext_id}/pair.html"); pair.wait_for_timeout(400)
@@ -181,11 +193,24 @@ with sync_playwright() as p:
     pair.keyboard.type(PAIR_TEXT[:40], delay=2); pair.wait_for_timeout(100)
     pair.screenshot(path=str(OUT / "pair-receiving.png"))
     pair.keyboard.type(PAIR_TEXT[40:], delay=2)
-    pair.wait_for_function("document.getElementById('state').textContent.startsWith('Key received')", timeout=8000)
-    check("pairing page reports the key received", "phone should now say Paired" in pair.inner_text("#state"), pair.inner_text("#state"))
+    said = wait_text(pair, "#state", lambda t: t.startswith("Key received"))
+    check("pairing page reports the key received and waits for the phone", "Waiting for the phone to confirm" in said, said)
     hello = wait_for(lambda m: m["k"] == "h", 0)
     check("browser answers the phone with a hello under the new key", hello is not None and hello["len"] == 25)
+    status = lambda: pair.evaluate("chrome.runtime.sendMessage({type:'hopctx-status'})")
+    check("until the phone answers, the pairing is shown as not confirmed", status()["paired"] and not status()["confirmedAt"])
+    pair.screenshot(path=str(OUT / "pair-waiting.png"))
+    # The phone, having verified the hello, types its confirmation through the dongle.
+    pair.keyboard.type(hmac.new(KM, b"\x00paired", hashlib.sha256).digest()[:4].hex(), delay=2)
+    said = wait_text(pair, "#state", lambda t: t.startswith("Paired."), 5.0)
+    pair.wait_for_timeout(400)
+    check("the phone's typed confirmation is verified and shown", said.startswith("Paired.") and status()["confirmedAt"] > 0
+          and "The phone confirmed it" in pair.inner_text("#status"), said)
+    check("the toolbar icon's title says paired and plugged in", "paired, dongle plugged in" in sw.evaluate("chrome.action.getTitle({})"),
+          sw.evaluate("chrome.action.getTitle({})"))
     pair.screenshot(path=str(OUT / "pair-done.png"))
+    popup = ctx.new_page(); popup.set_viewport_size({"width": 300, "height": 520}); popup.goto(f"chrome-extension://{ext_id}/popup.html"); popup.wait_for_timeout(700)
+    popup.screenshot(path=str(OUT / "popup.png")); popup.close()
     stored = sw.evaluate("""async () => {
         const all = await chrome.storage.local.get(null);
         const k = await new Promise((res, rej) => { const o = indexedDB.open('hidhop', 1); o.onsuccess = () => {

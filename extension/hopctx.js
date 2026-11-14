@@ -121,9 +121,18 @@ const HopContext = (() => {
   }
 
   const toHex = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+
+  // What the phone types back once it has verified this browser's hello: eight
+  // hex characters only a holder of the key can produce. It is how this side
+  // learns that the phone kept the pairing, there being no other way for the
+  // phone to say anything to the browser. The zero byte keeps it apart from
+  // message MACs, whose input always starts with the version.
+  async function confirmation(k) {
+    return toHex((await hmac(k.mac, new Uint8Array([0, ...enc.encode('paired')]))).slice(0, 4));
+  }
   const fromHex = hex => Uint8Array.from(hex.match(/../g) || [], h => parseInt(h, 16));
 
-  return { keys, candidates, sites, encode, lines, tagFor, parsePairingText, base64url, toHex, fromHex };
+  return { keys, candidates, sites, encode, lines, tagFor, parsePairingText, confirmation, base64url, toHex, fromHex };
 })();
 
 if (typeof module !== 'undefined') module.exports = HopContext;

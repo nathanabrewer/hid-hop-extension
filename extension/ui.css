@@ -11,3 +11,8 @@ input { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #
 label { font-size: 13px; }
 .row { display: flex; align-items: center; gap: 8px; }
 .err { color: #d14343; }
+.status { list-style: none; padding: 0; margin: 8px 0 12px; }
+.status li { display: flex; gap: 9px; align-items: baseline; margin: 7px 0; font-size: 13px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; position: relative; top: -1px; }
+.dot.ok { background: #1e9e62; } .dot.warn { background: #d9892b; } .dot.off { background: #8887; }
+.fine { font-size: 12px; opacity: .65; margin: 8px 0 0; }

@@ -32,6 +32,38 @@ let ctxFlushTimer = null;
 let ctxChain = Promise.resolve();
 const ctxTabs = new Map();  // tab id -> { origin, token }: the phone's handle for "this tab, on this origin"
 const ctxStatus = { helper: 'unknown', dongle: 'unknown', lastSentAt: 0 };
+let ctxIdleTitle = 'HID-HOP';
+
+// The toolbar icon says how things stand at a glance: greyed when this
+// browser is not paired, a green dot when it is and the dongle is plugged in,
+// an amber dot when it is paired but nothing can reach the dongle. What it
+// cannot say is whether the phone is listening: the browser never hears from
+// the phone after pairing.
+async function ctxRefreshIcon() {
+  let record = null;
+  try { record = await ctxDB('readonly', store => store.get('keys')); } catch { /* treated as not paired */ }
+  const linked = ctxStatus.helper === 'ok' && ctxStatus.dongle === 'ok';
+  const state = !record ? 'off' : linked ? 'ok' : 'warn';
+  ctxIdleTitle = !record ? 'HID-HOP: not paired with a phone'
+    : linked ? 'HID-HOP: paired, dongle plugged in'
+    : ctxStatus.helper === 'missing' ? 'HID-HOP: paired, but the helper is not installed'
+    : 'HID-HOP: paired, but no dongle is plugged in';
+  chrome.action.setIcon({ path: { 16: `icons/${state}-16.png`, 32: `icons/${state}-32.png`, 48: `icons/${state}-48.png` } });
+  chrome.action.setTitle({ title: ctxIdleTitle });
+}
+
+// Asks the helper whether a dongle is plugged in, without opening its port.
+function ctxProbe() {
+  return new Promise(resolve => {
+    try {
+      chrome.runtime.sendNativeMessage(CTX_HOST, { op: 'dongle.status' }, r => {
+        if (chrome.runtime.lastError || !r) { ctxStatus.helper = 'missing'; ctxStatus.dongle = 'unknown'; }
+        else { ctxStatus.helper = 'ok'; ctxStatus.dongle = r.dongle ? 'ok' : 'not found'; }
+        resolve();
+      });
+    } catch { ctxStatus.helper = 'missing'; resolve(); }
+  });
+}
 
 // The keys live in the extension's own IndexedDB as non-extractable
 // CryptoKeys. A content script cannot open this database, and nothing, this
@@ -80,13 +112,15 @@ function ctxConnect() {
   try {
     const port = chrome.runtime.connectNative(CTX_HOST);
     port.onMessage.addListener(msg => {
-      if (msg && msg.op === 'dongle.sent') ctxStatus.dongle = msg.ok ? 'ok' : (msg.error || 'not found');
+      if (!msg || msg.op !== 'dongle.sent') return;
+      const now = msg.ok ? 'ok' : (msg.error === 'no dongle' ? 'not found' : msg.error || 'not found');
+      if (now !== ctxStatus.dongle || ctxStatus.helper !== 'ok') { ctxStatus.dongle = now; ctxStatus.helper = 'ok'; ctxRefreshIcon(); }
     });
     port.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
       if (ctxPort === port) ctxPort = null;
-      ctxStatus.helper = 'missing';
       ctxPortDownUntil = Date.now() + 15000;      // don't relaunch a missing helper on every focus
+      ctxProbe().then(ctxRefreshIcon);            // the helper went away: find out whether it is still installed
     });
     ctxPort = port;
     ctxStatus.helper = 'ok';
@@ -205,24 +239,46 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       const key = await HopContext.parsePairingText(msg.text || '');
       if (!key) { reply({ ok: false }); return; }
       const keys = await HopContext.keys(key);
-      await ctxDB('readwrite', store => store.put({ ...keys, pairedAt: Date.now() }, 'keys'));
+      await ctxDB('readwrite', store => store.put({ ...keys, pairedAt: Date.now(), confirmedAt: 0 }, 'keys'));
       await chrome.storage.local.set({ ctxReserved: 0 });
       ctxState = null;
       ctxCurrent = null;
       ctxSent = { sig: '', at: 0, element: 0, change: 0 };
       ctxPortDownUntil = 0;
       // The answer the phone is waiting for: proof this browser has the key.
-      reply({ ok: true, sent: await ctxEnqueue(() => ctxSend('h', 0, 0, 0, 0, '')) });
+      const sent = await ctxEnqueue(() => ctxSend('h', 0, 0, 0, 0, ''));
+      await ctxProbe();
+      ctxRefreshIcon();
+      reply({ ok: true, sent });
+    })();
+    return true;
+  }
+  if (msg.type === 'hopctx-confirm') {
+    // The phone's answer, typed through the dongle into the pairing page.
+    (async () => {
+      const record = await ctxDB('readonly', store => store.get('keys'));
+      if (!record || (msg.text || '') !== await HopContext.confirmation(record)) { reply({ ok: false }); return; }
+      await ctxDB('readwrite', store => store.put({ ...record, confirmedAt: Date.now() }, 'keys'));
+      reply({ ok: true });
     })();
     return true;
   }
   if (msg.type === 'hopctx-unpair') {
-    ctxDB('readwrite', store => store.delete('keys')).then(() => { ctxState = null; ctxCurrent = null; reply({ ok: true }); });
+    ctxDB('readwrite', store => store.delete('keys')).then(() => { ctxState = null; ctxCurrent = null; ctxRefreshIcon(); reply({ ok: true }); });
     return true;
   }
   if (msg.type === 'hopctx-status') {
-    ctxDB('readonly', store => store.get('keys')).then(k => reply({ paired: !!k, pairedAt: k ? k.pairedAt : 0, ...ctxStatus }),
-      () => reply({ paired: false, pairedAt: 0, ...ctxStatus }));
+    (async () => {
+      let k = null;
+      try { k = await ctxDB('readonly', store => store.get('keys')); } catch { /* not paired */ }
+      await ctxProbe();
+      ctxRefreshIcon();
+      reply({ paired: !!k, pairedAt: k ? k.pairedAt : 0, confirmedAt: k ? k.confirmedAt || 0 : 0, ...ctxStatus });
+    })();
     return true;
   }
 });
+
+// When the worker starts: show the right icon. A browser that is not paired
+// is not asked about the dongle at all.
+ctxDB('readonly', store => store.get('keys')).then(k => (k ? ctxProbe() : null), () => null).then(ctxRefreshIcon);

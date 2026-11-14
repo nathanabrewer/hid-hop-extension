@@ -59,6 +59,9 @@ const H = require('../extension/hopctx.js');
   // Not web origins: nothing to report.
   for (const o of ['null', '', 'chrome-extension://abc', 'file://', 'data:text/html,x', 'about:blank']) assert.deepStrictEqual(H.sites(o), [], o);
 
+  // What the phone types back at pairing (independent vector).
+  assert.strictEqual(await H.confirmation(k), 'ae3d93d1');
+
   // Pairing key text.
   const text = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f630dcd29';
   assert.strictEqual(H.toHex(await H.parsePairingText(text)), H.toHex(key));

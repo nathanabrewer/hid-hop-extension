@@ -3,6 +3,7 @@
 // reader can't be used silently by whatever page is open.
 const HOST = 'com.hidhop.cryptnox';
 importScripts('fieldguard-bg.js');   // toolbar badge for the focused field (see fieldguard.js)
+importScripts('context-bg.js');      // tells the paired phone which login field has focus
 const waiting = new Map();   // request id -> { resolve, windowId }
 
 const native = msg => new Promise(resolve => chrome.runtime.sendNativeMessage(HOST, msg, r =>
@@ -51,7 +52,7 @@ async function handle(msg, sender) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'webauthn') { handle(msg, sender).then(reply, () => reply({ fallback: true })); return true; }
   if (msg.type === 'site-of') { reply(siteOf(msg.origin)); return; }
-  if (msg.type === 'confirm-result' && waiting.has(msg.id)) {
+  if (msg.type === 'confirm-result' && waiting.has(msg.id) && (sender.url || '').startsWith(chrome.runtime.getURL('confirm.html'))) {
     const w = waiting.get(msg.id); waiting.delete(msg.id);
     w.resolve(msg.result);
     if (w.windowId) chrome.windows.remove(w.windowId).catch(() => {});

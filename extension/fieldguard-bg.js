@@ -12,5 +12,5 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   const tabId = sender.tab.id;
   chrome.action.setBadgeText({ tabId, text });
   chrome.action.setBadgeBackgroundColor({ tabId, color });
-  chrome.action.setTitle({ tabId, title: text ? `Focused: ${msg.kind} field on ${msg.site}` : 'Cryptnox card' });
+  chrome.action.setTitle({ tabId, title: text ? `Focused: ${msg.kind} field on ${msg.site}` : 'HID-HOP' });
 });

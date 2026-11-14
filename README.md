@@ -105,6 +105,33 @@ Making every browser and app see the card (a virtual USB FIDO key) needs
 Apple's restricted `com.apple.developer.hid.virtual.device` entitlement; see
 `docs/macos-virtual-hid.md`.
 
+## Telling the phone which login field has focus (built, 2026-11-14)
+
+The extension is now the one HID-HOP extension (same ID). Besides the card and
+the field label, it tells a paired iPhone when a login field has focus, so the
+HID-HOP app can put the right login on top and the dongle can type it. It
+never holds a password and never fills a page.
+
+- What is sent is a keyed fingerprint of the site, different every message,
+  with a counter, a timestamp and a MAC. Not the address. Design, message
+  layout and limits: `hid-hop-ios/docs/browser-context.md`.
+- `extension/fieldguard.js` reports the focused field; `context-bg.js` decides
+  whose focus counts and builds the message (`hopctx.js`); `pair.html` pairs
+  with the phone, which types the key through the dongle.
+- `helper/dongle_link.py` writes the lines to the dongle's serial port and
+  refuses anything that is not a relay line. It holds no key.
+- Re-run `scripts/install_native_host.sh` after changing `helper/*.py`, and
+  reload the extension in `chrome://extensions`.
+
+```sh
+node tests/hopctx_test.js                      # message format against an independent vector
+.venv/bin/python tests/dongle_link_test.py     # the helper relays one line shape and nothing else
+python -m venv /tmp/hidhop-pw && /tmp/hidhop-pw/bin/pip install playwright pyserial && /tmp/hidhop-pw/bin/playwright install chromium
+/tmp/hidhop-pw/bin/python tests/context_browser_test.py "$PWD"   # Chromium + the real helper + a stand-in dongle
+```
+
+Not yet run against a real dongle and phone.
+
 ## Why the card is harder
 
 Status: **K** = known from our own work · **V** = to verify early in this

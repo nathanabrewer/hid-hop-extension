@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pair with my phone: HID-HOP</title>
+<link rel="stylesheet" href="ui.css">
+<style>
+  body { max-width: 560px; margin: 40px auto; padding: 0 24px; }
+  h1 { font-size: 22px; margin-bottom: 10px; }
+  ol { padding-left: 20px; } li { margin: 6px 0; }
+  #start { margin-top: 14px; padding: 12px 18px; font-size: 15px; }
+  #meter { height: 8px; border-radius: 4px; background: #8883; margin-top: 16px; overflow: hidden; }
+  #bar { height: 100%; width: 0; background: var(--accent); transition: width .05s linear; }
+  #state { min-height: 22px; margin-top: 12px; font-weight: 600; }
+  .panel { border: 1px solid #8884; border-radius: 10px; padding: 14px 16px; margin-top: 22px; }
+  .panel p { margin: 6px 0; }
+</style>
+</head>
+<body>
+  <h1>Pair this browser with my phone</h1>
+  <p class="muted">Once paired, this browser tells your phone when a login field has focus on a site that is in your
+    HID-HOP vault, so the phone can offer the right login at once. It sends a keyed fingerprint of the site, never the
+    address. You approve each sign-in on the phone.</p>
+  <ol>
+    <li>Plug the HID-HOP dongle into this computer.</li>
+    <li>On the phone, open HID-HOP: Vault, the menu, Vault settings, <b>Pair a browser</b>.</li>
+    <li>Click <b>Start pairing</b> below, then tap <b>Type the pairing key</b> on the phone within a minute.</li>
+  </ol>
+  <button id="start">Start pairing</button>
+  <div id="meter" hidden><div id="bar"></div></div>
+  <p id="state" role="status"></p>
+
+  <div class="panel">
+    <p id="paired" class="muted"></p>
+    <p id="link" class="muted"></p>
+    <button id="unpair" class="ghost" hidden>Unpair this browser</button>
+  </div>
+  <script src="pair.js"></script>
+</body>
+</html>

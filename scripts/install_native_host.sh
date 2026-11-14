@@ -41,8 +41,8 @@ if [ "$1" = "--remove" ]; then rm -rf "$DEST" && echo "removed: $DEST"; exit 0; 
 
 mkdir -p "$DEST"
 [ -x "$DEST/venv/bin/python" ] || python3 -m venv "$DEST/venv"
-"$DEST/venv/bin/pip" install -q --disable-pip-version-check fido2==2.0.0 cryptography pyscard
-cp "$ROOT/helper/cryptnox_helper.py" "$ROOT/helper/native_host.py" "$ROOT/tests/fake_card.py" "$DEST/"
+"$DEST/venv/bin/pip" install -q --disable-pip-version-check fido2==2.0.0 cryptography pyscard pyserial
+cp "$ROOT/helper/cryptnox_helper.py" "$ROOT/helper/native_host.py" "$ROOT/helper/dongle_link.py" "$ROOT/tests/fake_card.py" "$DEST/"
 cat > "$DEST/native_host.sh" <<SH
 #!/bin/sh
 exec "$DEST/venv/bin/python" -I "$DEST/native_host.py" "\$@"

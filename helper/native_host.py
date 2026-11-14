@@ -2,9 +2,16 @@
 """Chrome/Edge Native Messaging host: WebAuthn on any site with a FIDO2 card
 in a PC/SC (CCID/NFC) reader.
 
-Chrome starts this process for each message from the Cryptnox extension
-(extension/), sends one request, and reads one reply. Both are framed as a
-4-byte native-endian length followed by JSON. Requests:
+Chrome starts this process for the extension (extension/). Messages both ways
+are a 4-byte native-endian length followed by JSON. A one-off message
+(sendNativeMessage) gets one reply and Chrome closes the pipe; a port
+(connectNative) stays open and is answered message by message. Requests:
+
+  {"op": "dongle.send", "lines": [...]}
+      -> {"op": "dongle.sent", "ok": bool, "error": optional}
+      Relays sealed lines to the HID-HOP dongle (helper/dongle_link.py).
+  {"op": "dongle.status"}
+      -> {"dongle": device path | null}
 
   {"op": "status"}
       -> {"reader": name | null, "card": bool}
@@ -178,14 +185,34 @@ def log(req, out):
         pass
 
 
-def main():
-    req = read_message()
+_dongle = None
 
+
+def dongle():
+    global _dongle
+    if _dongle is None:
+        from dongle_link import DongleLink
+        _dongle = DongleLink()
+    return _dongle
+
+
+def main():
+    # One request per loop until Chrome closes the pipe (read_message exits).
+    while True:
+        handle(read_message())
+
+
+def handle(req):
     def respond(obj):
         log(req, obj)
         write_message(obj)
     fake = os.environ.get("CRYPTNOX_HOST_FAKE") == "1"
     try:
+        if req.get("op") == "dongle.send":
+            # Not logged: one per focus change, and there is nothing to read in it.
+            return write_message({"op": "dongle.sent", **dongle().send(req.get("lines"))})
+        if req.get("op") == "dongle.status":
+            return write_message(dongle().status())
         if req.get("op") == "status":
             if fake:
                 return respond({"reader": "Fake NFC", "card": True})

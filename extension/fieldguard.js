@@ -18,13 +18,15 @@
   };
   const NON_TEXT = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file',
     'hidden', 'range', 'color', 'date', 'datetime-local', 'month', 'week', 'time']);
-  const OTP_WORDS = /\b(otp|one[\s_-]?time|2fa|mfa|totp|passcode|verification[\s_-]?code|security[\s_-]?code|auth(entication)?[\s_-]?code|sms[\s_-]?code)\b|otp|totp/i;
+  const OTP_WORDS = /\b(otp|one[\s_-]?time|2fa|mfa|totp|passcode|verification[\s_-]?code|security[\s_-]?code|auth(entication)?[\s_-]?code|sms[\s_-]?code)\b/i;
   const USER_WORDS = /user(name)?|login|log[\s_-]?in|e-?mail|account|identifier|acct/i;
 
   const tokens = el => (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+  // Names are split into words first (otpCode, user_otp, otp1), so a word is
+  // matched as a word: "otp" is not found inside "hotpink".
   const hints = el => [el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label'),
     el.getAttribute('data-testid'), el.labels && [...el.labels].map(l => l.textContent).join(' ')]
-    .filter(Boolean).join(' ');
+    .filter(Boolean).join(' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Za-z])(\d)/g, '$1 $2').replace(/[_-]+/g, ' ');
 
   function passwordFieldsNear(el) {
     const scope = el.form || el.getRootNode();
@@ -92,7 +94,7 @@
     :host { all: initial; }
     .chip { position: fixed; z-index: 2147483647; pointer-events: none; display: none;
       font: 600 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
-      color: #fff; padding: 4px 8px; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.25);
+      color: #fff; padding: 4px 8px; border-radius: 6px; outline: 1px solid rgba(255,255,255,.55);
       white-space: nowrap; max-width: 90vw; overflow: hidden; text-overflow: ellipsis; letter-spacing: .02em; }
     .chip b { font-weight: 800; }
   </style><div class="chip" part="none"></div>`;
@@ -106,7 +108,100 @@
     try { chrome.runtime.sendMessage({ type: 'fieldguard', kind, site: location.hostname }); } catch (e) { /* extension reloaded */ }
   }
 
+  // ---- What the paired phone is told (context-bg.js) ----
+  //
+  // The kind of login field that has focus and the shape of its form. Never a
+  // value or a length.
+  //   f: 1 the form shows a username field, 2 a password field, 4 a code
+  //      field, 32 a frame above this one has another origin, 64 the field is
+  //      hidden or covered, 128 the field already has something in it
+  //   s: 1 the user clicked or tabbed into the field, 2 a real type=password
+  //      input, 8 the browser confirms the whole field can be seen
+  //   e: a random number for this element, so the phone can tell the same
+  //      field reported again from a different field
+  //   c: how many times the field's content has changed
+  const CODE = { username: 'u', password: 'p', 'new-password': 'n', otp: 'o' };
+  const elementTokens = new WeakMap();
+  const directed = new WeakMap();
+  const changes = new WeakMap();
+  let pointer = { el: null, at: 0 }, tabKey = { at: 0, directed: false };
+  let seen = { el: null, visible: false }, observer = null;
+
+  // The element that really has the keyboard, through open shadow roots. A
+  // frame or a remembered element is not it.
+  function deepActive() {
+    let a = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  }
+
+  function framedByAnotherOrigin() {
+    if (window.top === window) return false;
+    const a = location.ancestorOrigins;
+    if (!a || !a.length) return true;
+    for (let i = 0; i < a.length; i++) if (a[i] !== location.origin) return true;
+    return false;
+  }
+
+  // The browser's own answer to "can the user see all of this element": it
+  // accounts for covering elements that ignore the pointer, off-screen
+  // placement and see-through ancestors, which the checks in visible() can
+  // be fooled by. It also says no for harmless things, such as a "show
+  // password" button drawn over the field's edge, so it is reported as its
+  // own fact and is not what marks a field hidden.
+  function watch(el) {
+    if (seen.el === el) return;
+    if (observer) observer.disconnect();
+    observer = null;
+    seen = { el, visible: false };
+    if (!el || typeof IntersectionObserver !== 'function') return;
+    try {
+      observer = new IntersectionObserver(entries => {
+        if (seen.el !== el) return;
+        seen.visible = entries[entries.length - 1].isVisible === true;
+        reportContext(current);
+      }, { threshold: [0, 0.5, 1], trackVisibility: true, delay: 100 });
+      observer.observe(el);
+    } catch { observer = null; }
+  }
+
+  function contextOf(el) {
+    if (!el || !el.isConnected) { watch(null); return { k: 'x' }; }
+    // A field in a tab or window the user is not looking at has no keyboard,
+    // and neither has a field that focus has since left for a frame.
+    if (!document.hasFocus() || document.visibilityState !== 'visible' || deepActive() !== el) return { k: 'x' };
+    const kind = classify(el);
+    if (!CODE[kind]) return { k: 'x' };
+    watch(el);
+    if (!elementTokens.has(el)) elementTokens.set(el, 1 + Math.floor(Math.random() * 65535));
+    let f = 0;
+    const scope = el.form || el.getRootNode();
+    for (const i of scope.querySelectorAll ? [...scope.querySelectorAll('input')].slice(0, 40) : []) {
+      const c = i === el ? kind : classify(i);
+      const bit = c === 'username' ? 1 : (c === 'password' || c === 'new-password') ? 2 : c === 'otp' ? 4 : 0;
+      if (bit && !(f & bit) && (i === el || visible(i))) f |= bit;
+    }
+    if (framedByAnotherOrigin()) f |= 32;
+    if (!visible(el)) f |= 64;
+    if (el.value) f |= 128;
+    let st = 0;
+    if (directed.get(el)) st |= 1;
+    if (el.tagName === 'INPUT' && el.type === 'password') st |= 2;
+    if (seen.el === el && seen.visible) st |= 8;
+    return { k: CODE[kind], f, s: st, e: elementTokens.get(el), c: (changes.get(el) || 0) & 0xffff };
+  }
+
+  function reportContext(el) {
+    try { chrome.runtime.sendMessage({ type: 'hopctx', ...contextOf(el) }); } catch (e) { /* extension reloaded */ }
+  }
+
+  // The label can be switched off; what the phone is told does not depend on it.
   function render() {
+    draw();
+    reportContext(current);
+  }
+
+  function draw() {
     const el = current;
     if (!el || !settings.enabled || !el.isConnected || document.activeElement === document.body) { chip.style.display = 'none'; report('none'); return; }
     let kind = classify(el);
@@ -122,20 +217,53 @@
     chip.style.display = 'block';
     const r = el.getBoundingClientRect(), ch = chip.offsetHeight || 22;
     chip.style.left = Math.max(4, Math.min(r.left, innerWidth - chip.offsetWidth - 4)) + 'px';
-    chip.style.top = (r.top - ch - 4 >= 0 ? r.top - ch - 4 : Math.min(r.bottom + 4, innerHeight - ch - 4)) + 'px';
+    // Clear of the field, and with no shadow: the browser counts anything
+    // drawn over a field, a soft shadow included, as covering it, and the
+    // label must not be what makes a field look covered.
+    const gap = 8;
+    chip.style.top = (r.top - ch - gap >= 0 ? r.top - ch - gap : Math.min(r.bottom + gap, innerHeight - ch - 4)) + 'px';
     report(kind);
   }
 
   const target = e => (e.composedPath && e.composedPath()[0]) || e.target;
-  addEventListener('focusin', e => { current = target(e); render(); }, true);
+  addEventListener('focusin', e => {
+    if (!e.isTrusted) return;          // a page can dispatch focus events of its own; they move nothing
+    current = target(e);
+    // Did the user put the focus here? A click on the field or its label, or
+    // Tab from a field the user had put it in. Script focus and autofocus
+    // leave this unset.
+    const now = Date.now();
+    directed.set(current, (pointer.el === current && now - pointer.at < 1000) || (tabKey.directed && now - tabKey.at < 1000));
+    render();
+  }, true);
+  addEventListener('pointerdown', e => {
+    if (!e.isTrusted) return;
+    const t = target(e);
+    const label = t && t.closest ? t.closest('label') : null;
+    const field = t && t.tagName === 'INPUT' ? t : (label && label.control) || null;
+    pointer = { el: field, at: Date.now() };
+    if (field && field === current) { directed.set(field, true); reportContext(current); }
+  }, true);
+  addEventListener('keydown', e => {
+    if (e.isTrusted && e.key === 'Tab') tabKey = { at: Date.now(), directed: !!(current && directed.get(current)) };
+  }, true);
+  addEventListener('pagehide', () => reportContext(null));
   addEventListener('focusout', () => { setTimeout(() => {
     const a = document.activeElement;
     if (!a || a === document.body || a === document.documentElement) { current = null; render(); report('none'); }
   }, 0); }, true);
-  addEventListener('blur', () => { chip.style.display = 'none'; report('none'); });     // focus went to the address bar or another app
+  addEventListener('blur', () => { chip.style.display = 'none'; report('none'); reportContext(null); });     // focus went to the address bar or another app
+  // The field's content changing is news to the phone: it does not type into
+  // a field that already has something, and it waits to hear that the first
+  // characters of a password landed here before it types the rest.
+  addEventListener('input', e => {
+    if (!current || target(e) !== current) return;
+    changes.set(current, (changes.get(current) || 0) + 1);
+    reportContext(current);
+  }, true);
   addEventListener('focus', () => { current = document.activeElement; render(); });
   addEventListener('scroll', () => current && render(), true);
   addEventListener('resize', () => current && render());
   // Fields that change type (show-password toggles) or get covered after focus.
-  setInterval(() => { if (current && document.hasFocus()) render(); }, 500);
+  setInterval(() => { if (current && document.hasFocus()) render(); }, 400);
 })();

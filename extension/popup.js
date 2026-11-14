@@ -1,4 +1,12 @@
 const $ = s => document.getElementById(s);
+chrome.runtime.sendMessage({ type: 'hopctx-status' }).then(s => {
+  $('phone').textContent = !s.paired ? 'Not paired. Pair to have your phone offer the right login when a login field has focus.'
+    : s.helper === 'missing' ? 'Paired, but the helper is not installed.'
+    : s.dongle === 'ok' || s.dongle === 'unknown' ? 'Paired. Login fields on sites in your vault are offered on your phone.'
+    : `Paired, but the dongle was not reached (${s.dongle}).`;
+  $('pair').textContent = s.paired ? 'Pair again or unpair' : 'Pair with my phone';
+});
+$('pair').onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL('pair.html') });
 chrome.storage.local.get({ enabled: true }).then(({ enabled }) => { $('enabled').checked = enabled; });
 $('enabled').onchange = () => chrome.storage.local.set({ enabled: $('enabled').checked });
 chrome.runtime.sendNativeMessage('com.hidhop.cryptnox', { op: 'status' }, st => {

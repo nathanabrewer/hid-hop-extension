@@ -30,7 +30,7 @@ let ctxCurrent = null;      // { tabId, frameId, origin, k, f, s, e, c }
 let ctxSent = { sig: '', at: 0, element: 0, change: 0 };
 let ctxFlushTimer = null;
 let ctxChain = Promise.resolve();
-const ctxTabs = new Map();  // "tab id|origin" -> random token: the phone's handle for "this tab, on this origin"
+const ctxTabs = new Map();  // tab id -> { origin, token }: the phone's handle for "this tab, on this origin"
 const ctxStatus = { helper: 'unknown', dongle: 'unknown', lastSentAt: 0 };
 
 // The keys live in the extension's own IndexedDB as non-extractable
@@ -98,12 +98,17 @@ function ctxConnect() {
 }
 
 // The phone ties an approved sign-in to this token. It is per tab and per
-// origin, so when a tab moves to another origin, even another host of the
-// same site, the token is a new one and the approval does not come along.
+// origin: when the reported origin in a tab changes, even to another host of
+// the same site, the token is a new one and the approval does not come
+// along. Only the current origin's token is kept, so going away and coming
+// back is a new token too: leaving ends an approval, it does not pause it.
+// The token is random and says nothing about the origin.
 function ctxTab(tabId, origin) {
-  const key = tabId + '|' + origin;
-  if (!ctxTabs.has(key)) ctxTabs.set(key, 1 + Math.floor(Math.random() * 65535));
-  return ctxTabs.get(key);
+  const held = ctxTabs.get(tabId);
+  if (held && held.origin === origin) return held.token;
+  const token = 1 + (crypto.getRandomValues(new Uint16Array(1))[0] % 65535);
+  ctxTabs.set(tabId, { origin, token });
+  return token;
 }
 
 async function ctxSend(kind, flags, state, element, tab, origin) {
@@ -176,10 +181,8 @@ function ctxDrop(match) {
 }
 
 chrome.tabs.onActivated.addListener(({ tabId }) => ctxDrop(c => c.tabId !== tabId));
-chrome.tabs.onRemoved.addListener(tabId => {
-  for (const key of [...ctxTabs.keys()]) if (key.startsWith(tabId + '|')) ctxTabs.delete(key);
-  ctxDrop(c => c.tabId === tabId);
-});
+chrome.tabs.onRemoved.addListener(tabId => { ctxTabs.delete(tabId); ctxDrop(c => c.tabId === tabId); });
+chrome.tabs.onReplaced.addListener((added, removed) => { ctxTabs.delete(removed); ctxDrop(c => c.tabId === removed); });
 chrome.tabs.onUpdated.addListener((tabId, info) => { if (info.status === 'loading') ctxDrop(c => c.tabId === tabId); });
 chrome.windows.onFocusChanged.addListener(() => {
   // Focus went to another window or another app: whatever field was reported

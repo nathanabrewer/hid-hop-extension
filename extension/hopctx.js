@@ -12,7 +12,9 @@
 // The same format is implemented in the phone app (VaultKit,
 // BrowserContext.swift). Both are checked against one independent test vector.
 const HopContext = (() => {
-  const VERSION = 1;
+  // 2: the tab token is per tab and origin, and flag 8 exists. The phone
+  // relies on both and does not accept version 1.
+  const VERSION = 2;
   const SLOTS = 4;
   const CHUNK = 38;             // the dongle relays at most 62 bytes per line
   const enc = new TextEncoder();

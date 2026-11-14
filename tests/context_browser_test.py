@@ -43,7 +43,7 @@ def decode(raw):
     if len(raw) < 25 or not hmac.compare_digest(hmac.new(KM, raw[:-8], hashlib.sha256).digest()[:8], raw[-8:]):
         return None
     v, ts, n, kind, flags, state, element, tab, count = struct.unpack(">BIIBBBHHB", raw[:17])
-    assert v == 1 and len(raw) == 17 + 8 * count + 8 and count in (0, 4), (v, len(raw), count)
+    assert v == 2 and len(raw) == 17 + 8 * count + 8 and count in (0, 4), (v, len(raw), count)
     return {"ts": ts, "n": n, "k": chr(kind), "f": flags, "s": state, "e": element, "tab": tab,
             "fp": [raw[17 + 8 * i:25 + 8 * i] for i in range(count)], "len": len(raw), "at": time.time()}
 
@@ -99,6 +99,9 @@ PAGE = """<!doctype html><title>Sign in</title><body style="font:15px sans-serif
 <form id="login"><label>Username <input id="user" name="username" autocomplete="username"></label><br>
  <label>Password <input id="pw" type="password" autocomplete="current-password"></label> <button id="go" type="submit" onclick="return false">Sign in</button></form>
 <form id="signup"><input id="np1" type="password" placeholder="New password"> <input id="np2" type="password" placeholder="Repeat"></form>
+<form id="confirm"><input id="cpw" type="password" autocomplete="current-password" placeholder="Confirm password"> <button type="submit" onclick="return false">Delete my account</button></form>
+<form id="hiddenfirst"><input id="hpw" type="password" autocomplete="current-password" placeholder="pw"> <button type="submit" style="display:none">Other</button> <button type="submit" onclick="return false">Sign in</button></form>
+<form id="comment"><input id="cu" name="username" autocomplete="username" placeholder="name"> <textarea placeholder="Comment"></textarea> <button type="submit" onclick="return false">Sign in</button></form>
 <div><input id="search" type="search" placeholder="Search" style="margin-top:20px"></div>
 <div><input id="ghost" type="password" style="opacity:0.01" placeholder="invisible"></div>
 <div><input id="fake" type="text" autocomplete="current-password" placeholder="text field calling itself a password"></div>
@@ -202,7 +205,7 @@ with sync_playwright() as p:
     if m:
         check("  site fingerprints are for the page's own host, port and parent names", sites_match(m, HOST))
         check("  the form's shape: username and password fields", m["f"] & 3 == 3 and not m["f"] & (32 | 64 | 128), bin(m["f"]))
-        check("  Enter here would submit a form with a visible button", m["f"] & 8 == 8, bin(m["f"]))
+        check("  an empty sign-in form is not yet one to press Enter in", m["f"] & 8 == 0, bin(m["f"]))
         check("  marked as put there by the user, and not a password input", m["s"] & 1 == 1 and m["s"] & 2 == 0, bin(m["s"]))
         check("  message is one fixed size", m["len"] == 57)
         check("  timestamp is now", abs(m["ts"] - time.time()) < 3)
@@ -224,6 +227,10 @@ with sync_playwright() as p:
     pg.keyboard.type("abcd", delay=10)
     m = wait_for(lambda m: m["k"] == "p" and m["s"] & 4, mark)
     check("typing into the field is reported as content changed, field now filled", m is not None and m["f"] & 128 and m["e"] == pw_el)
+    check("  the username is still empty, so Enter would not sign in yet", m is not None and m["f"] & 8 == 0)
+    pg.evaluate("document.getElementById('user').value = 'someone'")
+    m = wait_for(lambda m: m["k"] == "p" and m["f"] & 8, len(msgs), 2.5)
+    check("  with every field filled and a sign-in button in view, Enter would sign in", m is not None)
 
     mark = len(msgs); t0 = time.time()
     pg.wait_for_timeout(3300)
@@ -263,6 +270,14 @@ with sync_playwright() as p:
     check("a sign-up form's password field is reported as a new-password field", m is not None)
     check("  a form with no submit button is not marked as submittable", m is not None and m["f"] & 8 == 0)
 
+    # ---- forms where Enter must not be pressed
+    for sel, why in (("#cpw", "a form whose button says it deletes something"), ("#hpw", "a form whose first submit button is hidden"),
+                     ("#cu", "a form with a comment box in it")):
+        mark = len(msgs)
+        pg.click(sel); pg.keyboard.type("abc", delay=10); pg.wait_for_timeout(700)
+        got = [x for x in msgs[mark:] if x["k"] in "up" and x["f"] & 128]
+        check(f"{why} is never marked for Enter", bool(got) and not any(x["f"] & 8 for x in got), str([bin(x["f"]) for x in got][:3]))
+
     mark = len(msgs)
     pg.click("#search")
     check("a search box is not a login field", wait_for(lambda m: m["k"] == "x", mark) is not None and not any(x["k"] in "upno" for x in msgs[mark:]))
@@ -279,6 +294,12 @@ with sync_playwright() as p:
     # Focus is in the frame now: the page above it must not go on claiming its old field.
     mark = len(msgs); pg.wait_for_timeout(1500)
     check("  the page around the frame claims no field while the frame has focus", all(sites_match(x, "frame.other.test") for x in msgs[mark:] if x["k"] != "x"))
+    frame_token = (m or {}).get("tab")
+    mark = len(msgs)
+    pg.click("#user")
+    back = wait_for(lambda m: m["k"] == "u", mark)
+    check("  coming back to the first origin gives a third token, not the first again",
+          back is not None and back["tab"] not in (tab_token, frame_token), f"{tab_token} {frame_token} {back and back['tab']}")
 
     # ---- a tab the user is not looking at
     pg.click("#blank"); pg.wait_for_timeout(400)

@@ -14,7 +14,7 @@ const H = require('../extension/hopctx.js');
   const filler = Uint8Array.from({ length: 8 }, (_, i) => 0xa0 + i);
   const bytes = await H.encode({ ts: 1794650000, n: 1042, kind: 'p', flags: 3, state: 3, element: 0x9c1f, tab: 0x51a7, sites, filler }, k);
   assert.strictEqual(H.toHex(bytes),
-    '016af82f90000004127003039c1f51a704836e1ebbba42d19d354feab089b799656dd73f17f7870cf3a0a1a2a3a4a5a6a7910cc9e2996f61de');
+    '026af82f90000004127003039c1f51a704836e1ebbba42d19d354feab089b799656dd73f17f7870cf3a0a1a2a3a4a5a6a7d04496bc770dbffd');
 
   // Lines: what the dongle will relay, 62 bytes at most, in the one allowed shape.
   const lines = H.lines(bytes, H.tagFor(1042));

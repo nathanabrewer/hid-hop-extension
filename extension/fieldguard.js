@@ -140,7 +140,9 @@
     if (window.top === window) return false;
     const a = location.ancestorOrigins;
     if (!a || !a.length) return true;
-    for (let i = 0; i < a.length; i++) if (a[i] !== location.origin) return true;
+    // self.origin, not location.origin: a blank or srcdoc frame has no
+    // location of its own but does have the origin of the page that made it.
+    for (let i = 0; i < a.length; i++) if (a[i] !== self.origin) return true;
     return false;
   }
 
@@ -166,14 +168,37 @@
     } catch { observer = null; }
   }
 
-  // Enter in this field submits a form: it is in a <form> with a submit
-  // button the user can see. The phone presses Enter only when told this,
-  // and only after it has heard that what it typed is in the field.
+  // Enter in this field would sign in: nothing more and nothing else.
+  //
+  // The phone presses Enter only when told this, and only after it has heard
+  // that what it typed is in the field. Enter activates a form's default
+  // button, which is its first submit button in document order (one attached
+  // from outside with form= counts), so that is the button looked at: it must
+  // be enabled and in view, and not say it does something other than sign in.
+  // And the form must be a sign-in form with nothing left to fill: every
+  // visible control is a username, password or code field with something in
+  // it, or a checkbox. A search box, a comment box, a "type DELETE" field or a
+  // second password to choose means this is some other form.
+  const NOT_SIGN_IN = /\b(delete|remove|deactivate|close|transfer|pay|send|post|publish|resend)\b/i;
   function submits(el) {
     const form = el.form;
     if (!form) return false;
-    return [...form.querySelectorAll('button, input[type=submit], input[type=image]')].slice(0, 20).some(b =>
-      !b.disabled && (b.tagName === 'INPUT' || (b.getAttribute('type') || 'submit').toLowerCase() === 'submit') && visible(b));
+    const controls = [...form.elements].slice(0, 60);
+    const isSubmit = c => (c.tagName === 'BUTTON' && (c.getAttribute('type') || 'submit').toLowerCase() === 'submit')
+      || (c.tagName === 'INPUT' && (c.type === 'submit' || c.type === 'image'));
+    const button = controls.find(isSubmit);
+    if (!button || button.disabled || !visible(button)) return false;
+    if (NOT_SIGN_IN.test([button.textContent, button.value, button.getAttribute('aria-label')].filter(Boolean).join(' '))) return false;
+    for (const c of controls) {
+      if (c.tagName === 'BUTTON' || c.tagName === 'FIELDSET' || c.tagName === 'OUTPUT' || c.tagName === 'OBJECT' || c.disabled) continue;
+      const type = c.tagName === 'INPUT' ? (c.getAttribute('type') || 'text').toLowerCase() : '';
+      if (['hidden', 'checkbox', 'submit', 'image', 'button', 'reset'].includes(type)) continue;
+      if (c !== el && !visible(c)) continue;
+      const kind = c === el ? classify(el) : classify(c);
+      if (kind !== 'username' && kind !== 'password' && kind !== 'otp') return false;
+      if (!c.value) return false;
+    }
+    return true;
   }
 
   function contextOf(el) {

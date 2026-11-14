@@ -97,7 +97,7 @@ env = dict(os.environ, HIDHOP_DONGLE_PORT=os.ttyname(slave))
 # ---------------------------------------------------------------- pages
 PAGE = """<!doctype html><title>Sign in</title><body style="font:15px sans-serif;margin:40px;line-height:3">
 <form id="login"><label>Username <input id="user" name="username" autocomplete="username"></label><br>
- <label>Password <input id="pw" type="password" autocomplete="current-password"></label></form>
+ <label>Password <input id="pw" type="password" autocomplete="current-password"></label> <button id="go" type="submit" onclick="return false">Sign in</button></form>
 <form id="signup"><input id="np1" type="password" placeholder="New password"> <input id="np2" type="password" placeholder="Repeat"></form>
 <div><input id="search" type="search" placeholder="Search" style="margin-top:20px"></div>
 <div><input id="ghost" type="password" style="opacity:0.01" placeholder="invisible"></div>
@@ -202,6 +202,7 @@ with sync_playwright() as p:
     if m:
         check("  site fingerprints are for the page's own host, port and parent names", sites_match(m, HOST))
         check("  the form's shape: username and password fields", m["f"] & 3 == 3 and not m["f"] & (32 | 64 | 128), bin(m["f"]))
+        check("  Enter here would submit a form with a visible button", m["f"] & 8 == 8, bin(m["f"]))
         check("  marked as put there by the user, and not a password input", m["s"] & 1 == 1 and m["s"] & 2 == 0, bin(m["s"]))
         check("  message is one fixed size", m["len"] == 57)
         check("  timestamp is now", abs(m["ts"] - time.time()) < 3)
@@ -258,7 +259,9 @@ with sync_playwright() as p:
 
     mark = len(msgs)
     pg.click("#np1")
-    check("a sign-up form's password field is reported as a new-password field", wait_for(lambda m: m["k"] == "n", mark) is not None)
+    m = wait_for(lambda m: m["k"] == "n", mark)
+    check("a sign-up form's password field is reported as a new-password field", m is not None)
+    check("  a form with no submit button is not marked as submittable", m is not None and m["f"] & 8 == 0)
 
     mark = len(msgs)
     pg.click("#search")
@@ -271,6 +274,7 @@ with sync_playwright() as p:
     check("a field in a frame from elsewhere is reported", m is not None)
     if m:
         check("  flagged as framed by another origin", m["f"] & 32 == 32, bin(m["f"]))
+        check("  another origin in the same tab has its own tab token", m["tab"] != tab_token and m["tab"] != 0)
         check("  fingerprinted as the frame's own host, not the page's", sites_match(m, "frame.other.test") and not sites_match(m, HOST))
     # Focus is in the frame now: the page above it must not go on claiming its old field.
     mark = len(msgs); pg.wait_for_timeout(1500)

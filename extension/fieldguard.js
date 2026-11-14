@@ -113,8 +113,9 @@
   // The kind of login field that has focus and the shape of its form. Never a
   // value or a length.
   //   f: 1 the form shows a username field, 2 a password field, 4 a code
-  //      field, 32 a frame above this one has another origin, 64 the field is
-  //      hidden or covered, 128 the field already has something in it
+  //      field, 8 Enter in the field submits a form, 32 a frame above this
+  //      one has another origin, 64 the field is hidden or covered, 128 the
+  //      field already has something in it
   //   s: 1 the user clicked or tabbed into the field, 2 a real type=password
   //      input, 8 the browser confirms the whole field can be seen
   //   e: a random number for this element, so the phone can tell the same
@@ -165,6 +166,16 @@
     } catch { observer = null; }
   }
 
+  // Enter in this field submits a form: it is in a <form> with a submit
+  // button the user can see. The phone presses Enter only when told this,
+  // and only after it has heard that what it typed is in the field.
+  function submits(el) {
+    const form = el.form;
+    if (!form) return false;
+    return [...form.querySelectorAll('button, input[type=submit], input[type=image]')].slice(0, 20).some(b =>
+      !b.disabled && (b.tagName === 'INPUT' || (b.getAttribute('type') || 'submit').toLowerCase() === 'submit') && visible(b));
+  }
+
   function contextOf(el) {
     if (!el || !el.isConnected) { watch(null); return { k: 'x' }; }
     // A field in a tab or window the user is not looking at has no keyboard,
@@ -181,6 +192,7 @@
       const bit = c === 'username' ? 1 : (c === 'password' || c === 'new-password') ? 2 : c === 'otp' ? 4 : 0;
       if (bit && !(f & bit) && (i === el || visible(i))) f |= bit;
     }
+    if (submits(el)) f |= 8;
     if (framedByAnotherOrigin()) f |= 32;
     if (!visible(el)) f |= 64;
     if (el.value) f |= 128;

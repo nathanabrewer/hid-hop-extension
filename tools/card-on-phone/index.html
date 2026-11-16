@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FIDO2 card on a web page</title>
+<style>
+  :root { color-scheme: light dark; --accent: #6b5bd6; }
+  body { font: 17px/1.45 -apple-system, system-ui, sans-serif; margin: 0 auto; padding: 28px 20px 60px; max-width: 520px; }
+  h1 { font-size: 24px; margin: 0 0 8px; }
+  p { margin: 10px 0; } .muted { opacity: .7; font-size: 15px; }
+  button { font: inherit; font-weight: 650; width: 100%; padding: 15px; margin-top: 14px; border-radius: 12px; border: 0; background: var(--accent); color: #fff; }
+  button.ghost { background: transparent; color: inherit; border: 1px solid #8886; }
+  button:disabled { opacity: .4; }
+  ol { padding: 0; list-style: none; margin: 22px 0 0; }
+  li { display: flex; gap: 10px; margin: 9px 0; font-size: 15px; }
+  li::before { content: "✓"; color: #1e9e62; font-weight: 800; } li.err::before { content: "✕"; color: #d14343; }
+  #verdict { font-weight: 700; font-size: 18px; margin-top: 18px; min-height: 26px; } .ok { color: #1e9e62; } .bad { color: #d14343; }
+  code { font-size: 13px; word-break: break-all; }
+</style>
+</head>
+<body>
+  <h1>FIDO2 card on a web page</h1>
+  <p class="muted">An ordinary web page using the browser's own security-key support (WebAuthn). No app is involved. Everything is checked in this page; nothing is sent anywhere.</p>
+  <p class="muted" id="how">When the browser asks, choose <b>Security Key</b> and hold the card flat against the top of the back of the phone.</p>
+
+  <button id="register">1. Register the card with this page</button>
+  <button id="signin" disabled>2. Sign in with the card</button>
+  <button id="forget" class="ghost" hidden>Forget the card on this page</button>
+
+  <p id="verdict" role="status"></p>
+  <ol id="log"></ol>
+
+<script>
+// A website's two uses of a security key, with the server's checks done here
+// in the page: registering (the card makes a key for this site) and signing
+// in (the card signs a fresh challenge, verified against that key).
+//
+// The card is asked for a key that is not kept on it, with no PIN: the
+// plainest security-key request, which a card with no PIN set can answer.
+const $ = id => document.getElementById(id);
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const KEY = 'hidhop-card-test';
+
+function say(text, err) { const li = document.createElement('li'); li.textContent = text; if (err) li.className = 'err'; $('log').append(li); }
+function verdict(text, ok) { $('verdict').textContent = text; $('verdict').className = ok ? 'ok' : 'bad'; }
+function reset() { $('log').textContent = ''; $('verdict').textContent = ''; }
+function refresh() { const saved = localStorage.getItem(KEY); $('signin').disabled = !saved; $('forget').hidden = !saved; }
+
+// A WebAuthn signature is DER; WebCrypto wants the two numbers side by side.
+function derToRaw(der) {
+  const d = new Uint8Array(der);
+  let p = 2 + (d[1] & 0x80 ? d[1] & 0x7f : 0);
+  const out = new Uint8Array(64);
+  for (const at of [0, 32]) {
+    if (d[p] !== 0x02) throw new Error('bad signature encoding');
+    let len = d[p + 1], start = p + 2;
+    p = start + len;
+    while (len > 32 && d[start] === 0) { start++; len--; }
+    if (len > 32) throw new Error('bad signature encoding');
+    out.set(d.subarray(start, start + len), at + 32 - len);
+  }
+  return out;
+}
+
+function explain(e) {
+  if (e.name === 'NotAllowedError') return 'Cancelled, timed out, or the card was not read. Try again and keep the card still.';
+  if (e.name === 'InvalidStateError') return 'This card is already registered with this page.';
+  if (e.name === 'SecurityError') return 'The browser refused: this page must be on https.';
+  return `${e.name}: ${e.message}`;
+}
+
+$('register').onclick = async () => {
+  reset();
+  try {
+    const cred = await navigator.credentials.create({ publicKey: {
+      rp: { name: 'HID-HOP card test' },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'card-test', displayName: 'Card test' },
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+      authenticatorSelection: { authenticatorAttachment: 'cross-platform', residentKey: 'discouraged', userVerification: 'discouraged' },
+      attestation: 'none', timeout: 120000,
+    } });
+    const spki = cred.response.getPublicKey();
+    if (!spki) throw new Error('the browser did not hand over the new public key');
+    const transports = cred.response.getTransports ? cred.response.getTransports() : [];
+    localStorage.setItem(KEY, JSON.stringify({ id: b64(cred.rawId), spki: b64(spki) }));
+    say('The card made a key for this page.');
+    say(`Key handle: ${cred.rawId.byteLength} bytes.` + (transports.length ? ` The browser reached it by: ${transports.join(', ')}.` : ''));
+    verdict('Registered. Now sign in with it.', true);
+  } catch (e) { say(explain(e), true); verdict('Not registered.', false); }
+  refresh();
+};
+
+$('signin').onclick = async () => {
+  reset();
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY));
+    const challenge = crypto.getRandomValues(new Uint8Array(32));
+    const a = await navigator.credentials.get({ publicKey: {
+      challenge, allowCredentials: [{ type: 'public-key', id: unb64(saved.id) }], userVerification: 'discouraged', timeout: 120000,
+    } });
+    say('The card signed a fresh challenge.');
+    const client = JSON.parse(new TextDecoder().decode(a.response.clientDataJSON));
+    if (client.type !== 'webauthn.get' || client.challenge !== b64(challenge) || client.origin !== location.origin) throw new Error('the reply is for a different request');
+    say('The reply is for this page and this challenge.');
+    const auth = new Uint8Array(a.response.authenticatorData);
+    const site = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(location.hostname)));
+    if (!site.every((b, i) => b === auth[i])) throw new Error('the card signed for a different site');
+    if (!(auth[32] & 1)) throw new Error('the card did not report a person present');
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', a.response.clientDataJSON));
+    const signed = new Uint8Array(auth.length + hash.length); signed.set(auth); signed.set(hash, auth.length);
+    const key = await crypto.subtle.importKey('spki', unb64(saved.spki), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const good = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, derToRaw(a.response.signature), signed);
+    if (!good) throw new Error('the signature does not match the registered key');
+    say('The signature matches the key registered in step 1.');
+    say(`Card counter: ${new DataView(auth.buffer).getUint32(33)}. PIN or fingerprint used: ${auth[32] & 4 ? 'yes' : 'no'}.`);
+    verdict('Signed in. The card works on a web page.', true);
+  } catch (e) { say(e.name && e.name.endsWith('Error') && e.name !== 'Error' ? explain(e) : e.message, true); verdict('Not signed in.', false); }
+};
+
+$('forget').onclick = () => { localStorage.removeItem(KEY); reset(); refresh(); };
+if (!window.PublicKeyCredential) { verdict('This browser has no security-key support.', false); $('register').disabled = true; }
+refresh();
+</script>
+</body>
+</html>

@@ -50,19 +50,28 @@ def main():
     rs = readers()
     if not rs:
         sys.exit("No reader.")
-    conn = rs[0].createConnection()
-    try:
-        conn.connect()
-    except Exception as e:
-        sys.exit(f"No card on {rs[0]}: {e}")
-    print(f"Reader: {rs[0]}\nATR:    {toHexString(conn.getATR())}\n")
+    for reader in rs:   # the first reader with a card on it
+        conn = reader.createConnection()
+        try:
+            conn.connect()
+            break
+        except Exception:
+            continue
+    else:
+        sys.exit(f"No card on {', '.join(r.name.strip() for r in rs)}.")
+    print(f"Reader: {reader}\nATR:    {toHexString(conn.getATR())}\n")
     print("Applets (SELECT by AID):")
     for name, aid in AIDS:
         data, sw = select(conn, aid)
         mark = "YES" if sw == 0x9000 else "   "
         extra = f"  reply: {data.hex()[:80]}" if sw == 0x9000 and data else ""
         print(f"  {mark} {name:40s} {aid:30s} SW={sw:04X}{extra}")
-    # Card manager / chip data, if the default selected app allows it.
+    # Chip data comes from the card manager, so select it first: after the loop
+    # above the last applet that answered (a payment applet, say) is selected
+    # and would reject these GET DATA commands.
+    for isd in ("A000000151000000", "A000000003000000"):
+        if select(conn, isd)[1] == 0x9000:
+            break
     for label, apdu in (("CPLC (chip production data)", [0x80, 0xCA, 0x9F, 0x7F, 0x00]),
                         ("Card data (GP 0x66)", [0x80, 0xCA, 0x00, 0x66, 0x00]),
                         ("IIN (GP 0x42)", [0x80, 0xCA, 0x00, 0x42, 0x00])):

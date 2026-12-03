@@ -18,8 +18,9 @@ Cases (each must send nothing to the helper unless it says "sends"):
   C3  a press that starts on the page before the window opens and is
       released on "Use card";
   C4  a double-click on the page whose second click falls as the window opens;
-  C5  the page in full screen: which Space the window opens in, and one
-      deliberate click after the guard (sends);
+  C5  the page in full screen as a person enters it (Control-Command-F, a
+      full-screen Space): which Space the window opens in, and one deliberate
+      click after the guard (sends); C5b the same through DevTools;
   D   A and B1 again on a second display, if there is one.
 
 Every event the window and the page see (focus, blur, pointer, mouse, key)
@@ -276,21 +277,38 @@ with sync_playwright() as p:
     record("C4", w, {"events": events(w) if w else events(pg)}, before)
     finish(w)
 
-    # C5: full screen ----------------------------------------------------------
-    page_state("fullscreen"); pause(2.5)
-    before = sends(); pg.bring_to_front(); pg.evaluate("started()")
-    w = wait_window()
-    if w:
-        say("C5. If you can see the small HID-HOP window, wait a second, then click \"Use card\" once. "
+    # C5: full screen, as a person enters it (a full-screen Space); C5b: the same through DevTools
+    def window_state():
+        wid = page_cdp.send("Browser.getWindowForTarget")["windowId"]
+        return page_cdp.send("Browser.getWindowBounds", {"windowId": wid})["bounds"].get("windowState")
+    def case_c5(name, enter):
+        extra = {}
+        if enter == "person":
+            pg.bring_to_front()
+            got = ask(f"{name}. Put this browser window in full screen: press Control-Command-F, or click the green button "
+                      "at its top left. When it is full screen, press F.", "f")
+            if SIMULATE: page_state("fullscreen"); pause(2.5)
+            extra["newSpace"] = ask(f"{name}. Did the screen slide over to a new full-screen Space? Press Y or N.")
+        else:
+            page_state("fullscreen"); pause(2.5)
+        extra["pageWindowState"] = window_state()
+        before = sends(); pg.bring_to_front(); pg.evaluate("started()")
+        w = wait_window()
+        if not w:
+            record(name, None, {"error": "no window opened", **extra}, before); return
+        say(f"{name}. If you can see the small HID-HOP window, wait a second, then click \"Use card\" once. "
             "If you can't see it, do nothing for ten seconds.")
         if SIMULATE: pause(1.5); sim_click(w, moved=True)
         wait_until(lambda: len(sends()) > len(before), 15)
-        entry = record("C5", w, {"events": events(w)}, before)
+        entry = record(name, w, {"events": events(w), **extra}, before)
         finish(w)
-        entry["seen"] = ask("C5. Did you see the small HID-HOP window over this full-screen page? Press Y or N.")
-    else:
-        record("C5", None, {"error": "no window opened"}, before)
-    page_state("maximized"); pause(2.0)
+        entry["seen"] = ask(f"{name}. Did you see the small HID-HOP window over this full-screen page? Press Y or N.")
+        if enter == "person":
+            ask(f"{name}. Leave full screen: press Control-Command-F again. Then press F.", "f")
+        page_state("maximized"); pause(2.0)
+
+    case_c5("C5", "person")
+    case_c5("C5b", "devtools")
 
     # D: a second display -----------------------------------------------------
     if ask("D. Is a second display connected to this Mac? Press Y or N.") == "y":

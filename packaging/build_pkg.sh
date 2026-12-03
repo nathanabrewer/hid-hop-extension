@@ -4,8 +4,10 @@
 # profile is given.
 #
 #   packaging/build_pkg.sh                 build and sign
-#   NOTARY_PROFILE=name packaging/build_pkg.sh   also notarize and staple
-#       (make the profile once: xcrun notarytool store-credentials name)
+#   NOTARY_KEY_ID=... NOTARY_ISSUER=... packaging/build_pkg.sh
+#       also notarize and staple, with an App Store Connect API key whose
+#       file is ~/.appstoreconnect/private_keys/AuthKey_<key id>.p8
+#   NOTARY_PROFILE=name packaging/build_pkg.sh   the same, with a keychain profile
 #
 # SIGN_APP and SIGN_PKG pick the certificates (a name or a fingerprint); the
 # defaults take the first "Developer ID" pair in the keychain for SIGN_NAME.
@@ -59,7 +61,14 @@ pkgbuild --root "$STAGE/root" --identifier com.hidhop.host.pkg --version "$VERSI
 PKG="$OUT/HID-HOP-Helper-$VERSION.pkg"
 productsign --timestamp --sign "$SIGN_PKG" "$STAGE/unsigned.pkg" "$PKG" >/dev/null
 echo "built $PKG"
-if [ -n "$NOTARY_PROFILE" ]; then
+if [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ]; then
+  # An App Store Connect API key, kept where Apple's tools look for one.
+  xcrun notarytool submit "$PKG" --key "${NOTARY_KEY:-$HOME/.appstoreconnect/private_keys/AuthKey_$NOTARY_KEY_ID.p8}" \
+        --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait
+  xcrun stapler staple "$PKG"
+elif [ -n "$NOTARY_PROFILE" ]; then
   xcrun notarytool submit "$PKG" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$PKG"
+else
+  echo "not notarized: set NOTARY_KEY_ID and NOTARY_ISSUER, or NOTARY_PROFILE"
 fi

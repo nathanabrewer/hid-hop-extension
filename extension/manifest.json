@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HID-HOP",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
   "description": "Tells your phone which login field has focus so the HID-HOP dongle can type the right login, labels the focused field, and offers a FIDO2 card or security key for passkeys on any site.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApyepKPh6HoEVsxqSLt7vy25fGZ8WE9YlVI66mLo2oAejivsmZGlU4amPNtZQq0ZKLuipAb31hN0yUymXRXZWrA1t2NdreLZ/ewB9PrewdQfvdoZJbnLqJGC2WkB7KgH97nqcO0a6WGWyZXq0PNOw/QiaKIAfZJMpGWXSzKsys/ty2kHkzARMytwMDn17Xu/XWcDPIAGXcXLv7QWe5WByBWGWr0ce5q53+kpszPlHrZYe3/HlXBq/cTWun4ZU/N3rZyPm6bqUOH06Yj8//CJbDSzBl1Yzk0MOytDofQ+j8yHVE5qPOxnNJiHdRkKHHIewE5ww3xbGkPJmsAkVrSP7+QIDAQAB",

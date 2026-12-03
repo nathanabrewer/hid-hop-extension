@@ -21,7 +21,7 @@ public protocol CardSource {
 /// The origin is the one Chrome reported for the calling frame. The
 /// extension passes it on; a page cannot set it.
 public struct Host {
-    public static let version = "0.4.0"
+    public static let version = "0.5.0"
 
     let cards: CardSource
     /// How long to wait for a card to be put on the reader.
@@ -37,7 +37,7 @@ public struct Host {
     public func handle(_ request: [String: Any]) async -> [String: Any] {
         let op = request["op"] as? String ?? ""
         let reply = await answer(op, request)
-        if !op.hasPrefix("dongle.") { record(op, request, reply) }
+        record(op, reply)
         return reply
     }
 
@@ -94,15 +94,24 @@ public struct Host {
 
     static func error(_ name: String, _ message: String) -> [String: Any] { ["error": message, "name": name] }
 
-    /// One line per request: what was asked, for which site, how it ended.
-    /// Never the PIN, the challenge or the credential.
-    private func record(_ op: String, _ request: [String: Any], _ reply: [String: Any]) {
-        var outcome: [String] = []
-        for key in ["reader", "card", "fallback", "why", "error", "name", "need", "wrong", "hint"] {
-            if let value = reply[key], !(value is NSNull) { outcome.append("\(key)=\(value)") }
+    /// One line per card operation, enough to tell why a sign-in did not
+    /// work: the helper's version, the operation and how it ended. Never the
+    /// site, the key, the PIN, the challenge or any text a page wrote, so the
+    /// log is not a history of where the card was used. Status checks are not
+    /// logged.
+    private func record(_ op: String, _ reply: [String: Any]) {
+        guard op == "create" || op == "get" else { return }
+        let outcome: String
+        if reply["need"] != nil {
+            outcome = reply["wrong"] as? Bool == true ? "pin-wrong" : "pin-needed"
+        } else if reply["fallback"] != nil {
+            outcome = "handed-to-browser"
+        } else if let name = reply["name"] as? String {
+            outcome = "failed " + name.filter { $0.isLetter }
+        } else {
+            outcome = reply["id"] != nil ? "ok" : "no-answer"
         }
-        if let id = reply["id"] as? String { outcome.append("credential=\(id.prefix(12))…") }
-        log("\(op) \(request["origin"] as? String ?? "") \(outcome.joined(separator: " "))")
+        log("\(Self.version) \(op) \(outcome)")
     }
 }
 

@@ -4,6 +4,8 @@
 //
 //     hidhop-host --version      print the version and stop
 //     hidhop-host --status       say which readers and cards are seen, and stop
+//
+// Otherwise it serves only the HID-HOP extension (see Callers).
 import CPCSC
 import Foundation
 import HIDHopHostKit
@@ -68,21 +70,32 @@ struct MacReaders: CardSource {
     }
 }
 
-/// Appends to ~/Library/Logs/HID-HOP/native-host.log, for working out why a
-/// site got the browser's own sign-in and not the card.
+/// Appends one line to ~/Library/Logs/HID-HOP/helper.log, for working out
+/// why a site got the browser's own sign-in and not the card. The folder and
+/// file are private to the user (700 and 600), and the file is kept under
+/// 256 KB with one older file beside it. Versions before 0.5.0 kept the
+/// sites a card was used on in native-host.log; that file is removed.
 func writeLog(_ line: String) {
-    let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/HID-HOP", isDirectory: true)
-    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let file = folder.appendingPathComponent("native-host.log")
-    let stamp = ISO8601DateFormatter().string(from: Date())
-    guard let data = "\(stamp) \(line)\n".data(using: .utf8) else { return }
-    if let handle = try? FileHandle(forWritingTo: file) {
-        defer { try? handle.close() }
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: data)
-    } else {
-        try? data.write(to: file)
+    let files = FileManager.default
+    let folder = files.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/HID-HOP", isDirectory: true)
+    try? files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+    try? files.removeItem(at: folder.appendingPathComponent("native-host.log"))
+    let file = folder.appendingPathComponent("helper.log")
+    if let size = (try? files.attributesOfItem(atPath: file.path))?[.size] as? Int, size > 256 * 1024 {
+        let older = folder.appendingPathComponent("helper.log.1")
+        try? files.removeItem(at: older)
+        try? files.moveItem(at: file, to: older)
     }
+    if !files.fileExists(atPath: file.path) {
+        files.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
+    }
+    try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    let stamp = ISO8601DateFormatter().string(from: Date())
+    guard let data = "\(stamp) \(line)\n".data(using: .utf8), let handle = try? FileHandle(forWritingTo: file) else { return }
+    defer { try? handle.close() }
+    _ = try? handle.seekToEnd()
+    try? handle.write(contentsOf: data)
 }
 
 let arguments = CommandLine.arguments.dropFirst()
@@ -97,6 +110,12 @@ if arguments.contains("--status") {
     print("Reader: \(state.reader ?? "none found")")
     print("FIDO2 card on a reader: \(state.card ? "yes" : "no")")
     exit(state.card ? 0 : 1)
+}
+
+// Serve only the HID-HOP extension, as named by the browser that started us.
+guard Callers.allowed(Array(arguments)) else {
+    FileHandle.standardError.write(Data("hidhop-host: serves the HID-HOP browser extension only\n".utf8))
+    exit(2)
 }
 
 let host = Host(cards: readers, log: writeLog)

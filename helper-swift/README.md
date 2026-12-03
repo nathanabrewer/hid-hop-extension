@@ -9,17 +9,26 @@ link. Windows reaches such cards by itself and does not need it.
     swift run hidhop-host --status  # which reader and card this Mac sees
     ../packaging/build_pkg.sh       # the signed installer, in ../dist
 
+It registers with the browsers as `com.hidhop.host` and serves only a caller
+the browser names as the HID-HOP extension (`Callers.swift`). That keeps out
+other extensions and web pages; it is not a barrier against programs running
+as the same user, which can start it too or reach the reader directly.
+
 What it does for one request from the extension:
 
 - takes the page's origin as Chrome reported it, and refuses a relying party
-  the page may not ask for (WebAuthn's rule, with the public suffix list);
+  the page may not ask for (WebAuthn's rule, with the public suffix list: at
+  or below the page's own site, never above it; an IP address only for
+  itself);
 - uses the first reader holding a card that answers as a FIDO2 card, whatever
   make the reader is;
 - asks for no PIN when the site does not ask for the user to be verified;
   when it does, exchanges the card's PIN for a token (PIN protocol two, or
   one on cards that only have that) and returns a response with the "user
   verified" flag set, or says plainly why it cannot;
-- hands back to the browser when the card has no key for the site.
+- hands back to the browser when the card has no key for the site;
+- logs one line per card operation (version, operation, outcome) to
+  `~/Library/Logs/HID-HOP/helper.log`, never the site, key or PIN.
 
 `Sources/HIDHopCard` and `PublicSuffix.swift` are shared with the iPhone app
 (`hid-hop-ios/VaultKit`); change them there first.

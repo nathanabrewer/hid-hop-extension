@@ -1,0 +1,213 @@
+"""Browser test of the rules the extension applies before the card is used.
+
+Playwright Chromium loads extension/. A stand-in helper, registered only in
+this test's own browser profile as com.hidhop.host, records every message it
+gets and says a reader with a card is attached; it touches no reader. Pages are
+served on http://*.localhost:18790. Checks:
+
+  1. a request from the page in front opens one window; its address holds only
+     the request id; Cancel has the focus and "Use card" starts disabled;
+  2. Enter straight after "Use card" gets the focus does not use the card; a
+     click after a second does, and so does Enter after a pause;
+     the page then gets the browser's generic message, not the helper's text;
+  3. a second request while one is open gets the browser's flow, no window;
+  4. a request from a tab that is not in front gets the browser's flow;
+  5. a request from a cross-origin frame, and from a sandboxed frame, gets the
+     browser's flow, and the sandboxed one gets it at once;
+  6. a "platform only" request gets the browser's flow; with security keys
+     allowed on the site, it gets the window with a note saying so;
+  7. a relying party other than the page's host is named in the window;
+  8. closing the tab that asked closes its window.
+
+    python -m venv /tmp/pw && /tmp/pw/bin/pip install playwright && /tmp/pw/bin/playwright install chromium
+    /tmp/pw/bin/python tests/card_rules_browser_test.py "$PWD"
+"""
+import json, os, sys, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(sys.argv[1]); EXT = ROOT / "extension"
+ext_id = (EXT / "EXTENSION_ID").read_text().split()[0]
+PORT = 18790
+udd = Path(tempfile.mkdtemp(prefix="hidhop-rules-"))
+log = udd / "helper.jsonl"
+
+# ---------------------------------------------------------------- the stand-in helper
+stand_in = udd / "stand_in.py"
+stand_in.write_text(f'''import json, struct, sys
+log = open({str(log)!r}, "a")
+log.write(json.dumps({{"argv": sys.argv[1:]}}) + "\\n"); log.flush()
+while True:
+    head = sys.stdin.buffer.read(4)
+    if len(head) < 4: break
+    msg = json.loads(sys.stdin.buffer.read(struct.unpack("=I", head)[0]))
+    log.write(json.dumps(msg) + "\\n"); log.flush()
+    op = msg.get("op")
+    reply = {{"reader": "Test reader", "card": True}} if op == "status" else \\
+            {{"error": "stand-in helper: card state text", "name": "NotAllowedError"}}
+    body = json.dumps(reply).encode()
+    sys.stdout.buffer.write(struct.pack("=I", len(body)) + body); sys.stdout.buffer.flush()
+''')
+wrapper = udd / "stand_in.sh"
+wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{stand_in}" "$@"\n'); wrapper.chmod(0o755)
+(udd / "NativeMessagingHosts").mkdir()
+(udd / "NativeMessagingHosts/com.hidhop.host.json").write_text(json.dumps({
+    "name": "com.hidhop.host", "description": "test", "path": str(wrapper), "type": "stdio",
+    "allowed_origins": [f"chrome-extension://{ext_id}/"]}))
+
+def card_ops():
+    if not log.exists(): return []
+    return [m.get("op") for m in map(json.loads, log.read_text().splitlines()) if m.get("op") in ("create", "get")]
+
+# ---------------------------------------------------------------- pages
+PAGE = """<!doctype html><title>rules</title><body><p id="out">ready</p><script>
+window.replies = [];
+addEventListener('message', e => { if (e.data && e.data.__cryptnox === 'res') replies.push(e.data.result); });
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+window.mk = (o = {}) => navigator.credentials.create({ publicKey: Object.assign({
+    rp: Object.assign({ name: 'Test' }, o.rpId ? { id: o.rpId } : {}),
+    user: { id: rnd(16), name: 'test-user', displayName: 'Test User' }, challenge: rnd(32),
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 2000 }, o.extra || {}) })
+  .then(() => 'created', e => 'failed ' + e.name + ': ' + e.message);
+window.started = (o) => { window.result = null; mk(o).then(r => { window.result = r; }); return 0; };
+</script>FRAMES</body>"""
+
+class Pages(BaseHTTPRequestHandler):
+    def do_GET(self):
+        frames = ""
+        if self.path.startswith("/framed"):
+            frames = (f'<iframe id="x" src="http://other.localhost:{PORT}/"></iframe>'
+                      f'<iframe id="s" sandbox="allow-scripts" src="http://{self.headers["Host"]}/"></iframe>')
+        body = PAGE.replace("FRAMES", frames).encode()
+        self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+
+server = ThreadingHTTPServer(("127.0.0.1", PORT), Pages)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+results = []
+def check(name, ok, detail=""):
+    results.append(ok); print(("ok  " if ok else "FAIL"), name, detail)
+
+with sync_playwright() as p:
+    ctx = p.chromium.launch_persistent_context(str(udd), channel="chromium", headless=True,
+        args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
+    sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
+    # Playwright's sync API notices new windows only while it is called, so
+    # waits go through a page's own timer, never time.sleep.
+    idle = ctx.pages[0]
+    pause = lambda seconds: idle.wait_for_timeout(int(seconds * 1000))
+    confirm = lambda: [c for c in ctx.pages if "confirm.html" in c.url]
+    def wait_confirm(timeout=12.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if confirm(): return confirm()[0]
+            pause(0.1)
+        return None
+    def settle(pg, timeout=6.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            r = pg.evaluate("window.result")
+            if r: return r
+            pause(0.1)
+        return None
+
+    # 1. One window for the page in front; only the id in its address.
+    pg = ctx.new_page(); pg.goto(f"http://app.localhost:{PORT}/"); pg.bring_to_front()
+    pg.evaluate("started()")
+    w = wait_confirm()
+    check("1 window opens for the page in front", w is not None)
+    if w:
+        w.wait_for_load_state()
+        q = w.url.split("?", 1)[1] if "?" in w.url else ""
+        check("1 the window's address holds only the id", q.startswith("id=") and "&" not in q, q)
+        pause(0.2)
+        check("1 Cancel has the focus", w.evaluate("document.activeElement.id") == "cancel")
+        check("1 'Use card' starts disabled", w.evaluate("document.getElementById('use').disabled"))
+        # 2. Tab then Enter at once: nothing reaches the card.
+        for _ in range(30):   # extension pages forbid eval, so poll
+            if not w.evaluate("document.getElementById('use').disabled"): break
+            pause(0.1)
+        w.evaluate("document.getElementById('use').focus()"); w.keyboard.press("Enter")
+        pause(0.5)
+        check("2 a key press straight after focusing does not use the card", card_ops() == [], str(card_ops()))
+        # 3. A second request while this one is open.
+        pg2 = ctx.new_page(); pg2.goto(f"http://second.localhost:{PORT}/"); pg2.bring_to_front()
+        pg2.evaluate("started()"); pause(1.5)
+        r2 = pg2.evaluate("window.replies")
+        check("3 a second request gets the browser's flow, no second window", len(confirm()) == 1 and r2 and r2[0].get("fallback") is True, str(r2))
+        pg2.close(); w.bring_to_front()
+        w.click("#use")
+        w.wait_for_selector("#cancel:has-text('Close')", timeout=5000)
+        check("2 a click on 'Use card' reaches the helper", card_ops() == ["create"], str(card_ops()))
+        check("2 the window shows what went wrong", "stand-in helper" in w.inner_text("#status"))
+        w.click("#cancel")
+        r = settle(pg)
+        check("2 the page gets the browser's generic message", r and "stand-in" not in r and "NotAllowedError" in r, str(r))
+
+    # 4. A tab that is not in front.
+    bg = pg
+    sw.evaluate("chrome.tabs.create({ url: 'about:blank', active: true })"); pause(0.5)
+    bg.evaluate("window.replies = []; started()"); pause(1.5)
+    check("4 a background tab gets the browser's flow, no window", not confirm() and bg.evaluate("window.replies")[:1] == [{"fallback": True}],
+          str(bg.evaluate("window.replies")))
+    for c in ctx.pages:
+        if c.url == "about:blank" and c is not idle: c.close()
+
+    # 5. Frames.
+    fr = ctx.new_page(); fr.goto(f"http://app.localhost:{PORT}/framed"); fr.bring_to_front(); pause(0.5)
+    xf = [f for f in fr.frames if "other.localhost" in f.url][0]
+    xf.evaluate("started()"); pause(1.5)
+    check("5 a cross-origin frame gets the browser's flow, no window", not confirm() and xf.evaluate("window.replies")[:1] == [{"fallback": True}],
+          str(xf.evaluate("window.replies")))
+    sf = [f for f in fr.frames if f is not fr.main_frame and f is not xf][0]
+    t0 = time.time(); sf.evaluate("started()")
+    r = None
+    end = time.time() + 6
+    while time.time() < end and not r:
+        r = sf.evaluate("window.result"); pause(0.05)
+    check("5 a sandboxed frame is answered, without a window", r is not None and not confirm(), f"{r} after {time.time() - t0:.1f}s")
+    fr.close()
+
+    # 6. "Platform only".
+    pp = ctx.new_page(); pp.goto(f"http://app.localhost:{PORT}/"); pp.bring_to_front()
+    pp.evaluate("window.replies = []; started({ extra: { authenticatorSelection: { authenticatorAttachment: 'platform' } } })"); pause(1.5)
+    check("6 a platform-only request gets the browser's flow", not confirm() and pp.evaluate("window.replies")[:1] == [{"fallback": True}],
+          str(pp.evaluate("window.replies")))
+    settle(pp)
+    sw.evaluate("chrome.storage.local.set({ keySites: ['app.localhost'] })")
+    pp.evaluate("window.replies = []; started({ extra: { hints: ['client-device'] } })")
+    w = wait_confirm()
+    check("6 with security keys allowed here, the window opens", w is not None)
+    if w:
+        w.wait_for_load_state(); pause(0.3)
+        check("6 the window says the site asked for a built-in passkey", "built into this device" in w.inner_text("#note"))
+        # From the keyboard, "Use card" works once it has held the focus a moment.
+        for _ in range(30):
+            if not w.evaluate("document.getElementById('use').disabled"): break
+            pause(0.1)
+        w.evaluate("document.getElementById('use').focus()"); pause(0.9); w.keyboard.press("Enter"); pause(0.8)
+        check("6 Enter on 'Use card' after a pause reaches the helper", card_ops() == ["create", "create"], str(card_ops()))
+        w.click("#cancel")
+    settle(pp)
+    sw.evaluate("chrome.storage.local.set({ keySites: [] })")
+
+    # 7. The relying party is named when it differs from the host.
+    pp.goto(f"http://a.b.localhost:{PORT}/"); pp.bring_to_front()
+    pp.evaluate("started({ rpId: 'b.localhost' })")
+    w = wait_confirm()
+    if w:
+        w.wait_for_load_state(); pause(0.3)
+        check("7 the window names the relying party", "b.localhost" in w.inner_text("#rp"), w.inner_text("#rp"))
+        # 8. Closing the tab that asked closes the window.
+        pp.close(); pause(1.0)
+        check("8 closing the tab closes its window", not confirm())
+    else:
+        check("7 the window opens for a page under its relying party", False)
+
+    ctx.close()
+server.shutdown()
+print("helper was started as:", json.loads(log.read_text().splitlines()[0]).get("argv") if log.exists() else None)
+print("RESULT:", "PASS" if results and all(results) else "FAIL", f"({sum(results)}/{len(results)})")
+sys.exit(0 if results and all(results) else 1)

@@ -8,6 +8,8 @@
 <body>
   <h1 id="title">Sign in with your card?</h1>
   <p class="site" id="site"></p>
+  <p id="rp" class="muted" hidden></p>
+  <p id="note" class="muted" hidden></p>
   <p id="card" class="muted"></p>
   <div id="pinRow" hidden>
     <label for="pin">Card PIN</label>
@@ -15,9 +17,9 @@
   </div>
   <p id="status" class="muted" role="status"></p>
   <div class="buttons">
-    <button id="use">Use card</button>
+    <button id="use" disabled>Use card</button>
     <button id="other" class="ghost">Use another method</button>
-    <button id="cancel" class="ghost">Cancel</button>
+    <button id="cancel" class="ghost" autofocus>Cancel</button>
   </div>
   <script src="confirm.js"></script>
 </body>

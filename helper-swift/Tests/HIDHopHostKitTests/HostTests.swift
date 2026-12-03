@@ -54,6 +54,63 @@ final class RelyingPartyTests: XCTestCase {
         // With no registry list, only the page's own host passes.
         XCTAssertFalse(RelyingParty.allows(rpID: "example.com", host: "dev.example.com", list: PublicSuffixList(text: "")))
     }
+
+    /// Registries below an ordinary name (hosting providers, cloud storage,
+    /// school domains): a customer's page under one may not sign in as the
+    /// name above the registry, as a browser would refuse too.
+    func testAPageUnderANestedRegistryMayNotAskForTheNameAboveIt() {
+        let refused: [(rp: String, host: String)] = [
+            ("linode.com", "li1234-56.members.linode.com"),
+            ("render.com", "evil.app.render.com"),
+            ("amazonaws.com", "bucket.s3.amazonaws.com"),
+            ("windows.net", "acct.blob.core.windows.net"),
+            ("core.windows.net", "acct.blob.core.windows.net"),
+            ("fastly.net", "x.global.ssl.fastly.net"),
+            ("sch.uk", "pupil.someschool.sch.uk"),
+            ("someschool.sch.uk", "pupil.someschool.sch.uk"),
+            ("github.io", "evil.github.io"),
+            ("co.uk", "evil.co.uk"),
+            ("localhost", "a.localhost"),
+            ("unknowntld", "a.unknowntld"),
+            ("com", "www.example.com"),
+            ("", "www.example.com"),
+        ]
+        for c in refused {
+            XCTAssertFalse(RelyingParty.allows(rpID: c.rp, host: c.host), "\(c.host) must not sign in as \(c.rp)")
+        }
+        let allowed: [(rp: String, host: String)] = [
+            ("li1234-56.members.linode.com", "li1234-56.members.linode.com"),
+            ("pupil.someschool.sch.uk", "a.pupil.someschool.sch.uk"),
+            ("example.com", "a.b.example.com"),
+            ("b.example.com", "a.b.example.com"),
+            ("shop.example.co.uk", "www.shop.example.co.uk"),
+            ("corp.internal", "a.corp.internal"),
+        ]
+        for c in allowed {
+            XCTAssertTrue(RelyingParty.allows(rpID: c.rp, host: c.host), "\(c.host) may sign in as \(c.rp)")
+        }
+    }
+
+    /// An IP address is its own relying party and nothing above it is a site.
+    func testAnAddressMayOnlyAskForItself() {
+        XCTAssertFalse(RelyingParty.allows(rpID: "2.10", host: "192.0.2.10"))
+        XCTAssertFalse(RelyingParty.allows(rpID: "0.2.10", host: "192.0.2.10"))
+        XCTAssertFalse(RelyingParty.allows(rpID: "2.3", host: "10.1.2.3"))
+        XCTAssertTrue(RelyingParty.allows(rpID: "192.0.2.10", host: "192.0.2.10"))
+        XCTAssertTrue(RelyingParty.isAddress("10.1.2.3"))
+        XCTAssertTrue(RelyingParty.isAddress("::1"))
+        XCTAssertTrue(RelyingParty.isAddress("[::1]"))
+        XCTAssertFalse(RelyingParty.isAddress("example.com"))
+    }
+
+    /// Names are compared as the browser reports them: lowercase, with
+    /// non-ASCII labels in their xn-- form. Anything else fails closed.
+    func testNamesAreComparedExactly() {
+        XCTAssertTrue(RelyingParty.allows(rpID: "xn--bcher-kva.example", host: "www.xn--bcher-kva.example"))
+        XCTAssertFalse(RelyingParty.allows(rpID: "b\u{fc}cher.example", host: "www.xn--bcher-kva.example"))
+        XCTAssertFalse(RelyingParty.allows(rpID: "EXAMPLE.com", host: "www.example.com"))
+        XCTAssertFalse(RelyingParty.allows(rpID: "example.com", host: "www.example.com."))
+    }
 }
 
 final class HostTests: XCTestCase {
@@ -198,16 +255,37 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(status["reader"] as? String, "Soft reader")
     }
 
-    func testLogNeverHoldsThePinOrTheChallenge() async {
+    /// The log says what happened, never where: no site, no key, no PIN,
+    /// no challenge, nothing a page wrote, and no line for status checks.
+    func testLogHoldsNoSiteKeyOrPin() async throws {
         let card = SoftCard()
         card.pin = "2468"
         var lines: [String] = []
         let host = Host(cards: card, cardWait: 0) { lines.append($0) }
-        _ = await host.handle(["op": "create", "origin": origin, "publicKey": createOptions(uv: "required"), "pin": "2468"])
-        XCTAssertEqual(lines.count, 1)
-        XCTAssertFalse(lines[0].contains("2468"))
-        XCTAssertFalse(lines[0].contains(b64u(Data(repeating: 7, count: 32))))
-        XCTAssertTrue(lines[0].contains(origin))
+        let made = await host.handle(["op": "create", "origin": origin, "publicKey": createOptions(uv: "required"), "pin": "2468"])
+        let id = try XCTUnwrap(made["id"] as? String)
+        _ = await host.handle(["op": "status"])
+        _ = await host.handle(["op": "get", "origin": "https://evil.example",
+                               "publicKey": ["rpId": "line\nbreak.example", "challenge": b64u(Data(count: 32))]])
+        XCTAssertEqual(lines, ["\(Host.version) create ok", "\(Host.version) get failed SecurityError"])
+        for line in lines {
+            for secret in ["2468", b64u(Data(repeating: 7, count: 32)), "example", String(id.prefix(8))] {
+                XCTAssertFalse(line.contains(secret), "\(line) holds \(secret)")
+            }
+        }
+    }
+
+    /// Only the HID-HOP extension, as the browser names it, may use the helper.
+    func testOnlyTheExtensionIsServed() throws {
+        let pinned = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().appendingPathComponent("../../../extension/EXTENSION_ID"), encoding: .utf8)
+        let ids = pinned.split(whereSeparator: \.isWhitespace).map { "chrome-extension://\($0)/" }
+        XCTAssertEqual(Set(ids), Callers.extensionOrigins, "the helper serves exactly the IDs in extension/EXTENSION_ID")
+        for id in ids { XCTAssertTrue(Callers.allowed([id])) }
+        XCTAssertFalse(Callers.allowed([]))
+        XCTAssertFalse(Callers.allowed(["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]))
+        XCTAssertFalse(Callers.allowed(["--status"]))
+        XCTAssertFalse(Callers.allowed(["chrome-extension://defphbpcaojddchfaoikelipnpippcnk"]))
     }
 
     func testMessageFraming() throws {

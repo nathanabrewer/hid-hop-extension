@@ -35,14 +35,27 @@ public enum RelyingParty {
         return host
     }
 
-    /// WebAuthn's rule: the relying party is the page's own host, or a parent
-    /// of it that is a site and not a registry. `dev.example.com` may ask for
-    /// `example.com`; a page on `someone.github.io` may not ask for
-    /// `github.io`. Without the registry list, only the exact host passes.
+    /// WebAuthn's rule (HTML's "is a registrable domain suffix of or is equal
+    /// to"): the relying party is the page's own host, or a parent of it that
+    /// is still at or below the page's own site. `dev.example.com` may ask
+    /// for `example.com`; a page on `someone.github.io` may not ask for
+    /// `github.io`, and a page on `x.members.linode.com` may not ask for
+    /// `linode.com`, because `members.linode.com` is a registry of its own.
+    /// An IP address may only be its own relying party. Without the registry
+    /// list, only the exact host passes.
     public static func allows(rpID: String, host: String, list: PublicSuffixList = .shared) -> Bool {
-        if rpID == host { return true }
-        guard !rpID.isEmpty, host.hasSuffix("." + rpID), !list.isEmpty else { return false }
-        return list.registrableDomain(of: rpID) != nil
+        if rpID == host { return !rpID.isEmpty }
+        guard !rpID.isEmpty, !isAddress(host), host.hasSuffix("." + rpID), !list.isEmpty,
+              let site = list.registrableDomain(of: host) else { return false }
+        return rpID == site || rpID.hasSuffix("." + site)
+    }
+
+    /// An IP address rather than a name: IPv6 (it has a colon), or a last
+    /// label that is a number, which a URL parser reads as IPv4.
+    static func isAddress(_ host: String) -> Bool {
+        if host.contains(":") || host.hasPrefix("[") { return true }
+        guard let last = host.split(separator: ".").last else { return false }
+        return last.allSatisfy { $0.isASCII && $0.isNumber } || last.lowercased().hasPrefix("0x")
     }
 }
 

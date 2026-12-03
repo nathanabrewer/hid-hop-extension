@@ -1,14 +1,27 @@
-const q = new URLSearchParams(location.search);
-const id = q.get('id'), op = q.get('op'), origin = q.get('origin');
+// The window that asks before the card is used. Only the request's id is in
+// its address; what it shows and sends comes from the extension's session
+// storage, which pages and content scripts can't reach.
+const id = new URLSearchParams(location.search).get('id');
 const $ = s => document.getElementById(s);
-const HOST = 'com.hidhop.cryptnox';
+const HOST = 'com.hidhop.host';
 const native = msg => new Promise(resolve => chrome.runtime.sendNativeMessage(HOST, msg, r =>
   resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message, name: 'NotAllowedError' } : r)));
 const finish = result => chrome.runtime.sendMessage({ type: 'confirm-result', id, result });
+// What a page learns when the card path fails: the error's name and the
+// browser's own words, not the card's state.
+const forPage = r => ({ error: 'The operation either timed out or was not allowed.', name: r.name || 'NotAllowedError' });
 
-$('title').textContent = op === 'create' ? 'Save a passkey on your card?' : 'Sign in with your card?';
-$('site').textContent = new URL(origin).host;
-let busy = false;
+let req = null, busy = false, poll = 0, armTimer = 0, useFocusedAt = 0;
+
+// "Use card" answers only after the window has been in front for a second,
+// so a click or key meant for the page behind can't land on it.
+function arm() {
+  if (busy) return;
+  $('use').disabled = true;
+  clearTimeout(armTimer);
+  armTimer = setTimeout(() => { if (!busy && req) $('use').disabled = false; }, 1000);
+}
+window.addEventListener('focus', arm);
 
 async function showCard() {
   if (busy) return;
@@ -17,35 +30,71 @@ async function showCard() {
   $('card').textContent = st.card ? `Card on the reader (${st.reader}).` : `Place your card on the reader (${st.reader || 'no reader'}).`;
   $('card').className = st.card ? 'ok' : 'muted';
 }
-showCard(); const poll = setInterval(showCard, 1500);
-if (q.get('card') === '1') $('card').textContent = 'Card on the reader.';
 
-$('use').onclick = async () => {
+async function start() {
+  arm();
+  $('cancel').focus();
+  const { ['req:' + id]: r } = await chrome.storage.session.get('req:' + id);
+  if (!r) { window.close(); return; }
+  req = r;
+  const url = new URL(r.origin);
+  $('title').textContent = r.op === 'create' ? 'Save a passkey on your card?' : 'Sign in with your card?';
+  $('site').textContent = url.host;
+  if (r.rpId && r.rpId !== url.hostname) { $('rp').textContent = `The card signs for ${r.rpId}.`; $('rp').hidden = false; }
+  if (r.builtInAsked) {
+    $('note').textContent = 'This site asked for a passkey built into this device. You allowed security keys here, but the site may refuse the card.';
+    $('note').hidden = false;
+  }
+  $('card').textContent = r.card ? 'Card on the reader.' : 'Place your card on the reader.';
+  showCard();
+  poll = setInterval(showCard, 1500);
+  arm();
+}
+
+async function useCard() {
+  if (busy || !req || $('use').disabled) return;
   busy = true; clearInterval(poll);
   for (const b of document.querySelectorAll('button')) b.disabled = true;
+  $('status').className = 'muted';
   $('status').textContent = 'Keep the card on the reader…';
-  const { ['req:' + id]: req } = await chrome.storage.session.get('req:' + id);
+  // Is anyone still waiting for this? If the page went away, leave the card alone.
+  const wanted = await chrome.runtime.sendMessage({ type: 'confirm-wanted', id }).catch(() => false);
+  if (!wanted) {
+    $('status').textContent = 'The page that asked has gone. Nothing was sent to the card.';
+    setTimeout(() => window.close(), 2000);
+    return;
+  }
   const pin = $('pin').value || undefined;
-  const r = await native({ op, origin: req.origin, publicKey: req.publicKey, pin });
+  $('pin').value = '';
+  const r = await native({ op: req.op, origin: req.origin, publicKey: req.publicKey, pin });
   if (r && r.need === 'pin') {
     $('pinRow').hidden = false; $('pin').focus();
     $('status').textContent = r.wrong ? 'That PIN was not right. Try again.' : 'The card asks for its PIN.';
-    if (r.wrong) $('pin').value = '';
+    busy = false;
     for (const b of document.querySelectorAll('button')) b.disabled = false;
     return;
   }
   if (r && r.fallback) { $('status').textContent = r.why || 'Handing back to the browser.'; }
   if (r && r.error) {
-    // Say why before the site gets its error; closing the window delivers it.
+    // Say why in the window; the page gets only the error's name.
     $('status').textContent = r.error; $('status').className = 'err';
     $('use').hidden = $('other').hidden = true;
-    $('cancel').disabled = false; $('cancel').textContent = 'Close';
-    $('cancel').onclick = () => finish(r);
+    $('cancel').disabled = false; $('cancel').textContent = 'Close'; $('cancel').focus();
+    $('cancel').onclick = () => finish(forPage(r));
     return;
   }
   finish(r);
+}
+
+$('use').addEventListener('focus', () => { useFocusedAt = Date.now(); });
+$('use').onclick = e => {
+  // A key press (detail 0) counts only once the button has had the focus for
+  // a moment: Tab then Enter, typed by habit, does nothing.
+  if (e.detail === 0 && Date.now() - useFocusedAt < 700) return;
+  useCard();
 };
-$('pin').onkeydown = e => { if (e.key === 'Enter') $('use').click(); };
+$('pin').onkeydown = e => { if (e.key === 'Enter') useCard(); };
 $('other').onclick = () => finish({ fallback: true });
 $('cancel').onclick = () => finish({ error: 'The user cancelled', name: 'NotAllowedError' });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $('cancel').click(); });
+start();

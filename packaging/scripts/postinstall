@@ -1,11 +1,11 @@
 #!/bin/sh
-# An earlier developer install registered a helper for one account, and a
-# browser prefers that over the one for the whole Mac. Remove it for the
-# person installing, so the browser finds the new helper.
-user="$(stat -f %Su /dev/console 2>/dev/null)"
-home="$(dscl . -read "/Users/$user" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
-[ -d "$home" ] || exit 0
-for dir in "Google/Chrome" "Chromium" "Microsoft Edge" "BraveSoftware/Brave-Browser"; do
-  rm -f "$home/Library/Application Support/$dir/NativeMessagingHosts/com.hidhop.cryptnox.json"
+# Versions before 0.5.0 registered the helper with the browsers as
+# com.hidhop.cryptnox, the name an earlier per-user developer install also
+# used; a per-user registration takes precedence over this one. The helper is
+# now com.hidhop.host. Remove the old registrations for the whole Mac. Files
+# in people's home folders are left alone: root does not follow paths a user
+# controls.
+for dir in "Google/Chrome" "Microsoft/Edge" "Application Support/Chromium" "Application Support/BraveSoftware/Brave-Browser"; do
+  rm -f "/Library/$dir/NativeMessagingHosts/com.hidhop.cryptnox.json"
 done
 exit 0

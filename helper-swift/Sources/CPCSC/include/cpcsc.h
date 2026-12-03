@@ -21,4 +21,20 @@ int32_t SCardTransmit(SCARDHANDLE hCard, const SCARD_IO_REQUEST *pioSendPci, con
 int32_t SCardDisconnect(SCARDHANDLE hCard, uint32_t dwDisposition);
 int32_t SCardReleaseContext(SCARDCONTEXT hContext);
 
+// A reader's state, as macOS lays it out (packed, as in its pcsclite.h).
+#pragma pack(1)
+typedef struct {
+    const char *szReader;
+    void *pvUserData;
+    uint32_t dwCurrentState;
+    uint32_t dwEventState;
+    uint32_t cbAtr;
+    unsigned char rgbAtr[33];
+} SCARD_READERSTATE;
+#pragma pack()
+
+int32_t SCardGetStatusChange(SCARDCONTEXT hContext, uint32_t dwTimeout, SCARD_READERSTATE *rgReaderStates, uint32_t cReaders);
+int32_t SCardBeginTransaction(SCARDHANDLE hCard);
+int32_t SCardEndTransaction(SCARDHANDLE hCard, uint32_t dwDisposition);
+
 #endif

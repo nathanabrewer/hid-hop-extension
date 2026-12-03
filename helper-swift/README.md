@@ -20,8 +20,12 @@ What it does for one request from the extension:
   the page may not ask for (WebAuthn's rule, with the public suffix list: at
   or below the page's own site, never above it; an IP address only for
   itself);
-- uses the first reader holding a card that answers as a FIDO2 card, whatever
-  make the reader is;
+- uses the reader holding a card that answers as a FIDO2 card, whatever make
+  the reader is, and holds that card in a PC/SC transaction from its first
+  command to its last, so no other program's command lands in the middle of
+  a PIN exchange; with FIDO2 cards on two readers it uses neither and says so;
+- answers a status check from the readers' state alone, without speaking to
+  the card (selecting the FIDO application makes many cards start over);
 - asks for no PIN when the site does not ask for the user to be verified;
   when it does, exchanges the card's PIN for a token (PIN protocol two, or
   one on cards that only have that) and returns a response with the "user

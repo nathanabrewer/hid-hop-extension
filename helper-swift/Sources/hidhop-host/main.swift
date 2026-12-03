@@ -3,7 +3,7 @@
 // Mac's smart card service, and writes the answers to its standard output.
 //
 //     hidhop-host --version      print the version and stop
-//     hidhop-host --status       say which readers and cards are seen, and stop
+//     hidhop-host --status       say which reader is seen and whether a card is on it, and stop
 //
 // Otherwise it serves only the HID-HOP extension (see Callers).
 import CPCSC
@@ -28,45 +28,68 @@ struct ReaderTransport: CardTransport {
     }
 }
 
-/// Every reader attached to this Mac. The first one holding a card that
-/// answers as a FIDO2 card is the one used, whatever make the reader is.
-struct MacReaders: CardSource {
-    private static let systemScope: UInt32 = 2, shared: UInt32 = 2, anyProtocol: UInt32 = 1 | 2, leaveCard: UInt32 = 0
+/// The Mac's smart card service, for one status check or one operation.
+/// The readers it lists keep it open until they are done with.
+final class PCSC {
+    static let systemScope: UInt32 = 2, shared: UInt32 = 2, anyProtocol: UInt32 = 1 | 2, leaveCard: UInt32 = 0
+    static let present: UInt32 = 0x0020, mute: UInt32 = 0x0200
+    let context: SCARDCONTEXT
 
-    private func names(_ context: SCARDCONTEXT) -> [String] {
+    init?() {
+        var context = SCARDCONTEXT()
+        guard SCardEstablishContext(Self.systemScope, nil, nil, &context) == 0 else { return nil }
+        self.context = context
+    }
+    deinit { SCardReleaseContext(context) }
+
+    func readers() -> [Reader] {
         var size: UInt32 = 0
         guard SCardListReaders(context, nil, nil, &size) == 0, size > 1 else { return [] }
         var buffer = [CChar](repeating: 0, count: Int(size))
         guard SCardListReaders(context, nil, &buffer, &size) == 0 else { return [] }
-        return buffer.split(separator: 0).map { String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
-    }
-
-    /// Runs `body` on each reader's card in turn until one answers the FIDO
-    /// application. Returns the readers seen and what `body` returned.
-    private func scan<T>(_ body: (CardLink) async throws -> T) async throws -> (readers: [String], result: T?) {
-        var context = SCARDCONTEXT()
-        guard SCardEstablishContext(Self.systemScope, nil, nil, &context) == 0 else { return ([], nil) }
-        defer { SCardReleaseContext(context) }
-        let readers = names(context)
-        for reader in readers {
-            var card = SCARDHANDLE()
-            var cardProtocol: UInt32 = 0
-            guard SCardConnect(context, reader, Self.shared, Self.anyProtocol, &card, &cardProtocol) == 0 else { continue }
-            defer { SCardDisconnect(card, Self.leaveCard) }
-            let link = CardLink(ReaderTransport(card: card, cardProtocol: cardProtocol))
-            guard (try? await link.select()) != nil else { continue }     // some other kind of card
-            return (readers, try await body(link))
+        return buffer.split(separator: 0).map {
+            MacReader(system: self, name: String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self))
         }
-        return (readers, nil)
+    }
+}
+
+struct MacReader: Reader {
+    let system: PCSC
+    let name: String
+
+    /// From the reader's state: no connection, no command to the card.
+    var holdsCard: Bool {
+        name.withCString { reader -> Bool in
+            var state = SCARD_READERSTATE()
+            state.szReader = reader
+            state.dwCurrentState = 0          // "unaware": report the state as it is now
+            guard SCardGetStatusChange(system.context, 0, &state, 1) == 0 else { return false }
+            return state.dwEventState & PCSC.present != 0 && state.dwEventState & PCSC.mute == 0
+        }
     }
 
-    func status() async -> (reader: String?, card: Bool) {
-        guard let seen = try? await scan({ _ in true }) else { return (nil, false) }
-        return (seen.readers.first?.trimmingCharacters(in: .whitespaces), seen.result == true)
+    func begin() -> HeldCard? {
+        var card = SCARDHANDLE()
+        var cardProtocol: UInt32 = 0
+        guard SCardConnect(system.context, name, PCSC.shared, PCSC.anyProtocol, &card, &cardProtocol) == 0 else { return nil }
+        guard SCardBeginTransaction(card) == 0 else {
+            SCardDisconnect(card, PCSC.leaveCard)
+            return nil
+        }
+        return MacCard(system: system, card: card, cardProtocol: cardProtocol)
     }
+}
 
-    func withCard<T>(_ body: (CardLink) async throws -> T) async throws -> T? {
-        try await scan(body).result
+struct MacCard: HeldCard {
+    let system: PCSC
+    let card: SCARDHANDLE
+    let cardProtocol: UInt32
+
+    var transport: CardTransport { ReaderTransport(card: card, cardProtocol: cardProtocol) }
+
+    func end() {
+        SCardEndTransaction(card, PCSC.leaveCard)
+        SCardDisconnect(card, PCSC.leaveCard)
     }
 }
 
@@ -103,12 +126,12 @@ if arguments.contains("--version") {
     print(Host.version)
     exit(0)
 }
-let readers = MacReaders()
+let readers = ReaderCards { PCSC()?.readers() ?? [] }
 if arguments.contains("--status") {
     let state = await readers.status()
     print("HID-HOP helper \(Host.version)")
     print("Reader: \(state.reader ?? "none found")")
-    print("FIDO2 card on a reader: \(state.card ? "yes" : "no")")
+    print("Card on a reader: \(state.card ? "yes" : "no")")
     exit(state.card ? 0 : 1)
 }
 

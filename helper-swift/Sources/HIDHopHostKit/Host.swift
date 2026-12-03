@@ -3,9 +3,10 @@ import Foundation
 /// Where cards come from: the Mac's readers in the real program, a software
 /// card in the tests.
 public protocol CardSource {
-    /// The first reader's name, and whether a FIDO2 card is on any reader.
+    /// A reader's name (one holding a card if there is one), and whether a
+    /// card is on any reader. From the readers' state: no card is spoken to.
     func status() async -> (reader: String?, card: Bool)
-    /// Runs `body` with the first card that answers as a FIDO2 card, or
+    /// Runs `body` with the FIDO2 card, held for the whole operation, or
     /// returns nil when there is none.
     func withCard<T>(_ body: (CardLink) async throws -> T) async throws -> T?
 }

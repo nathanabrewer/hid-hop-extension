@@ -11,7 +11,15 @@ const finish = result => chrome.runtime.sendMessage({ type: 'confirm-result', id
 // browser's own words, not the card's state.
 const forPage = r => ({ error: 'The operation either timed out or was not allowed.', name: r.name || 'NotAllowedError' });
 
-let req = null, busy = false, poll = 0, armTimer = 0, useFocusedAt = 0;
+let req = null, busy = false, poll = 0, armTimer = 0, useFocusedAt = 0, moved = false, pointerAt = null;
+
+// A click counts only once the pointer has been seen in two places in this
+// window: if the window opens under a pointer that a page keeps clicking in
+// one spot, those clicks do nothing. Anyone reaching for the button moves it.
+document.addEventListener('pointermove', e => {
+  if (pointerAt && (e.screenX !== pointerAt[0] || e.screenY !== pointerAt[1])) moved = true;
+  pointerAt = [e.screenX, e.screenY];
+});
 
 // "Use card" answers only after the window has been in front for a second,
 // so a click or key meant for the page behind can't land on it.
@@ -106,6 +114,7 @@ $('use').onclick = e => {
   // A key press (detail 0) counts only once the button has had the focus for
   // a moment: Tab then Enter, typed by habit, does nothing.
   if (e.detail === 0 && Date.now() - useFocusedAt < 700) return;
+  if (e.detail > 0 && !moved) return;
   useCard();
 };
 $('pin').onkeydown = e => { if (e.key === 'Enter') useCard(); };

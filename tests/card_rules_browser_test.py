@@ -20,7 +20,11 @@ served on http://*.localhost:18790. Checks:
   8. closing the tab that asked closes its window;
   9. when the card asks for its PIN, the window says how many tries are left,
      and a card whose PIN is blocked gets no PIN field;
- 10. a site that asks for the card's attestation is named as asking.
+ 10. a site that asks for the card's attestation is named as asking;
+ 11. a click that comes with no pointer movement in the window does nothing;
+ 12. on a hand-back the page learns only that, not the helper's reason;
+ 13. a request left open ends at its time limit (10 s at least), and the
+     toolbar popup says a request is waiting meanwhile.
 
     python -m venv /tmp/pw && /tmp/pw/bin/pip install playwright && /tmp/pw/bin/playwright install chromium
     /tmp/pw/bin/python tests/card_rules_browser_test.py "$PWD"
@@ -51,6 +55,7 @@ while True:
     if op == "status": reply = {{"reader": "Test reader", "card": True}}
     elif rp == "pin-2": reply = {{"need": "pin", "wrong": False, "retries": 2}}
     elif rp == "pin-0": reply = {{"need": "pin", "wrong": False, "retries": 0}}
+    elif rp == "nokey": reply = {{"fallback": True, "why": "no credential for this site on the card"}}
     else: reply = {{"error": "stand-in helper: card state text", "name": "NotAllowedError"}}
     body = json.dumps(reply).encode()
     sys.stdout.buffer.write(struct.pack("=I", len(body)) + body); sys.stdout.buffer.flush()
@@ -144,7 +149,7 @@ with sync_playwright() as p:
         r2 = pg2.evaluate("window.replies")
         check("3 a second request gets the browser's flow, no second window", len(confirm()) == 1 and r2 and r2[0].get("fallback") is True, str(r2))
         pg2.close(); w.bring_to_front()
-        w.click("#use")
+        w.hover("#cancel"); w.click("#use")   # a person's pointer travels to the button
         w.wait_for_selector("#cancel:has-text('Close')", timeout=5000)
         check("2 a click on 'Use card' reaches the helper", card_ops() == ["create"], str(card_ops()))
         check("2 the window shows what went wrong", "stand-in helper" in w.inner_text("#status"))
@@ -218,7 +223,7 @@ with sync_playwright() as p:
         for _ in range(30):
             if not w.evaluate("document.getElementById('use').disabled"): break
             pause(0.1)
-        w.click("#use"); pause(0.8)
+        w.hover("#cancel"); w.click("#use"); pause(0.8)
     for name, want_field, want_text in (("pin-2", True, "2 tries left before the card blocks its PIN"),
                                         ("pin-0", False, "blocked its PIN")):
         pq = ctx.new_page(); pq.goto(f"http://app.localhost:{PORT}/"); pq.bring_to_front()
@@ -251,6 +256,62 @@ with sync_playwright() as p:
         check("10 no note when the site does not ask", w.evaluate("document.getElementById('note').hidden"))
         w.click("#cancel"); settle(pa)
     pa.close()
+
+    # 11. A click with no pointer movement.
+    pm = ctx.new_page(); pm.goto(f"http://app.localhost:{PORT}/"); pm.bring_to_front()
+    pm.evaluate("started()")
+    w = wait_confirm()
+    if w:
+        w.wait_for_load_state()
+        for _ in range(30):
+            if not w.evaluate("document.getElementById('use').disabled"): break
+            pause(0.1)
+        box = w.locator("#use").bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        before = card_ops()
+        cdp = ctx.new_cdp_session(w)
+        for kind in ("mousePressed", "mouseReleased"):
+            cdp.send("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1})
+        pause(0.5)
+        check("11 a click with no pointer movement does nothing", card_ops() == before, str(card_ops()))
+        w.mouse.move(x - 20, y); w.mouse.move(x, y); w.mouse.down(); w.mouse.up(); pause(0.8)   # Playwright's mouse starts at (0, 0)
+        check("11 after the pointer moves, a click works", len(card_ops()) == len(before) + 1, str(card_ops()))
+        w.click("#cancel"); settle(pm)
+    else:
+        check("11 the window opens", False)
+    pm.close()
+
+    # 12. A hand-back tells the page nothing more.
+    pn = ctx.new_page(); pn.goto(f"http://app.localhost:{PORT}/"); pn.bring_to_front()
+    pn.evaluate("window.replies = []; started({ rpName: 'nokey' })")
+    w = wait_confirm()
+    if w:
+        w.wait_for_load_state()
+        for _ in range(30):
+            if not w.evaluate("document.getElementById('use').disabled"): break
+            pause(0.1)
+        w.hover("#cancel"); w.click("#use"); pause(1.5)
+        r = pn.evaluate("window.replies")
+        check("12 the page gets only {fallback: true}", r[:1] == [{"fallback": True}], str(r))
+    else:
+        check("12 the window opens", False)
+    settle(pn); pn.close()
+
+    # 13. Time limit, and the popup meanwhile.
+    pt = ctx.new_page(); pt.goto(f"http://app.localhost:{PORT}/"); pt.bring_to_front()
+    t0 = time.time()
+    pt.evaluate("started({ extra: { timeout: 1000 } })")
+    w = wait_confirm()
+    check("13 the window opens", w is not None)
+    popup = ctx.new_page(); popup.goto(f"chrome-extension://{ext_id}/popup.html"); pause(1.5)
+    state = popup.inner_text("#state")
+    check("13 the popup says a request is waiting", "is waiting in its own window" in state and "app.localhost" in state, state)
+    popup.close()
+    r = settle(pt, timeout=20)
+    took = time.time() - t0
+    check("13 the request ends at its limit, raised to 10 s", r is not None and "NotAllowedError" in r and 9 <= took <= 16 and not confirm(),
+          f"{r} after {took:.1f}s")
+    pt.close()
 
     ctx.close()
 server.shutdown()

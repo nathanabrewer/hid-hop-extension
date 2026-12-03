@@ -42,9 +42,11 @@ public enum RelyingParty {
     /// for `example.com`; a page on `someone.github.io` may not ask for
     /// `github.io`, and a page on `x.members.linode.com` may not ask for
     /// `linode.com`, because `members.linode.com` is a registry of its own.
-    /// An IP address may only be its own relying party. Without the registry
+    /// A page on an IP address has no relying party. Without the registry
     /// list, only the exact host passes.
     public static func allows(rpID: String, host: String, list: PublicSuffixList = .shared) -> Bool {
+        // Browsers refuse WebAuthn on an address: it is not a domain.
+        if isAddress(host) { return false }
         if rpID == host { return !rpID.isEmpty }
         guard !rpID.isEmpty, !isAddress(host), host.hasSuffix("." + rpID), !list.isEmpty,
               let site = list.registrableDomain(of: host) else { return false }

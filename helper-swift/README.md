@@ -18,8 +18,8 @@ What it does for one request from the extension:
 
 - takes the page's origin as Chrome reported it, and refuses a relying party
   the page may not ask for (WebAuthn's rule, with the public suffix list: at
-  or below the page's own site, never above it; an IP address only for
-  itself);
+  or below the page's own site, never above it; none for a page on an IP
+  address, as in the browser);
 - uses the reader holding a card that answers as a FIDO2 card, whatever make
   the reader is, and holds that card in a PC/SC transaction from its first
   command to its last, so no other program's command lands in the middle of

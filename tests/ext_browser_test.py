@@ -49,7 +49,7 @@ with sync_playwright() as p:
         print("  window:", w.inner_text("#title"), "|", w.inner_text("#site"))
         if btn == "#reg":
             w.screenshot(path=str(udd / "confirm.png"))
-        w.click(choose)
+        w.hover("#cancel"); w.click(choose)   # a person's pointer travels to the button
         pg.wait_for_function("document.getElementById('out').textContent !== 'ready' && !document.getElementById('out').dataset.seen", timeout=15000)
         txt = pg.inner_text("#out")
         pg.evaluate("document.getElementById('out').dataset.seen = 1")

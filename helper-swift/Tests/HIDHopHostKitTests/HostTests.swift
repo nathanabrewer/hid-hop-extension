@@ -92,11 +92,14 @@ final class RelyingPartyTests: XCTestCase {
     }
 
     /// An IP address is its own relying party and nothing above it is a site.
-    func testAnAddressMayOnlyAskForItself() {
+    /// An address is not a domain, so a page on one gets no relying party at
+    /// all, as in the browser.
+    func testAnAddressIsNoRelyingParty() {
         XCTAssertFalse(RelyingParty.allows(rpID: "2.10", host: "192.0.2.10"))
         XCTAssertFalse(RelyingParty.allows(rpID: "0.2.10", host: "192.0.2.10"))
         XCTAssertFalse(RelyingParty.allows(rpID: "2.3", host: "10.1.2.3"))
-        XCTAssertTrue(RelyingParty.allows(rpID: "192.0.2.10", host: "192.0.2.10"))
+        XCTAssertFalse(RelyingParty.allows(rpID: "192.0.2.10", host: "192.0.2.10"))
+        XCTAssertFalse(RelyingParty.allows(rpID: "::1", host: "::1"))
         XCTAssertTrue(RelyingParty.isAddress("10.1.2.3"))
         XCTAssertTrue(RelyingParty.isAddress("::1"))
         XCTAssertTrue(RelyingParty.isAddress("[::1]"))

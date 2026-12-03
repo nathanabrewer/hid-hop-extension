@@ -47,7 +47,7 @@ final class ReaderTests: XCTestCase {
                       "pubKeyCredParams": [["type": "public-key", "alg": -7]]] as [String: Any],
     ]
 
-    func host(_ readers: [Reader]) -> Host { Host(cards: ReaderCards { readers }, cardWait: 0) }
+    func host(_ readers: [Reader]) -> HIDHopHostKit.Host { HIDHopHostKit.Host(cards: ReaderCards { readers }, cardWait: 0) }
 
     func testAStatusCheckDoesNotSpeakToTheCard() async {
         let journal = Journal()

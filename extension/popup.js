@@ -6,9 +6,12 @@ chrome.runtime.sendMessage({ type: 'hopctx-status' }).then(s => {
 $('pair').onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL('pair.html') });
 chrome.storage.local.get({ enabled: true }).then(({ enabled }) => { $('enabled').checked = enabled; });
 $('enabled').onchange = () => chrome.storage.local.set({ enabled: $('enabled').checked });
-chrome.runtime.sendNativeMessage('com.hidhop.host', { op: 'status' }, st => {
+chrome.runtime.sendNativeMessage('com.hidhop.host', { op: 'status' }, async st => {
   if (chrome.runtime.lastError) { $('state').textContent = 'The HID-HOP helper for Mac is not installed.'; return; }
-  $('state').textContent = !st.reader ? 'No card reader connected.' : st.card ? `${st.reader}: card on the reader.` : `${st.reader}: no card.`;
+  let text = !st.reader ? 'No card reader connected.' : st.card ? `${st.reader}: card on the reader.` : `${st.reader}: no card.`;
+  const host = await chrome.runtime.sendMessage({ type: 'card-waiting' }).catch(() => null);
+  if (host) text += ` A request from ${host} is waiting in its own window; until it is answered, other sites get the browser's sign-in.`;
+  $('state').textContent = text;
 });
 
 // Per-site: allow security keys where the site asked for built-in passkeys only.

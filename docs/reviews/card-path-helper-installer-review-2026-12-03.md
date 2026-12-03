@@ -44,6 +44,41 @@ No physical reader or card was touched.
   the site made, so it may exist only as an explicit per-site choice by the user, and whether it
   belongs in the product is the owner's decision.
 
+## Re-check of the fixes (2026-12-03, at `789913e`)
+
+The same reviewer re-checked the extension lane's fixes: a headless Chromium with the extension
+from `789913e` and a stand-in native host, driven by real mouse and key events; the new RP ID rule
+transcribed and run against the bundled public suffix list; and the code read. No card or reader
+was used, and the helper's own Swift tests were not seen running. Of the reviewer's tests, run on the
+helper at `cbf05f2`: 300,000 fuzzed inputs to the CBOR reader and 8,000 requests against a simulated
+card returning damaged replies caused no crash, and a card that never stops answering "more data" or
+"still working" is given up on.
+
+| Id | Status at `789913e` | Basis |
+|---|---|---|
+| F1 | Fixed (`WebAuthnClient.swift:46-59`): for every host under every rule in the list, with each parent tried as the RP ID (24,471 pairs), the helper and the browser's rule agreed; wildcard and exception rules, case, IDN, trailing dots and IP literals behave | Transcription, read |
+| F2 | Fixed: an immediate click and Tab then Enter send nothing; only a click after the one-second arm, or a deliberate move to the button, approves; no window from a background tab; one window per request | Browser PoC |
+| F3 | Closed as a disclosed limit, not a fix: the caller argument is checked and the README says any program running as the user can use a card left on the reader | Read |
+| F4, F6, F7, F12, F13, F16, F18, F21, F23, F24 | Fixed | Browser PoC or read |
+| F9 | Fixed: the names are gone; the public suffix list is credited in the README and carries its MPL 2.0 notice | Read |
+| F10, F14, F17, F20, F22 | Partly fixed | Read, browser PoC |
+| F5, F8, F11, F15, F19 | Not done (F11 now disclosed) | Read |
+
+New, all Low: R-1, a page that keeps the user clicking one spot can still catch a click if the
+window opens there (limited to that page's own site now that F1 is fixed); R-2, the page still
+learns "no credential for this site on the card" on fallback; R-3, one open window blocks the
+card for every site, with no time limit; R-4, an IP host is accepted as its own RP ID, which
+browsers refuse; R-5, a status SELECT still goes to the card before any click; R-6, the hints
+`security-key` plus `client-device` are read as platform-only, which errs safe.
+
+Release view: F1 is cleared on the condition that the helper's own Swift tests are seen passing
+at the released commit. F2 is cleared for "a web page cannot get the card used by accident or from
+the background"; one desktop check is still owed (a click on a window behind another arrives after
+its focus event, and where the window appears). F3 is cleared as a disclosed limit: the release
+notes and product text for a tap-only, no-PIN card must say that any program running as the user
+can use a card left on the reader and that the window protects against web pages only. Remaining
+work, in order: F5, F8, F15, the Python helper's origin log.
+
 ## Findings
 
 | Id | Severity | Finding | Basis |

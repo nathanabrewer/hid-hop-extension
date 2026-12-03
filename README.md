@@ -107,8 +107,8 @@ type it. It never holds a password and never fills a page.
 - The site is sent as a fingerprint keyed with a secret only the browser
   and the phone share, never as an address. The message is authenticated (a
   counter, a timestamp and a MAC), not encrypted: the helper and the dongle
-  can see that a message passed and what kind of field it is about, not the
-  site. The design, message layout and limits are written up with the iPhone
+  can see that a message passed, what kind of field it is about and whether
+  the fingerprint repeats, not which site it is. The design, message layout and limits are written up with the iPhone
   app.
 - `extension/fieldguard.js` reports the focused field; `context-bg.js`
   decides whose focus counts and builds the message (`hopctx.js`); `pair.html`

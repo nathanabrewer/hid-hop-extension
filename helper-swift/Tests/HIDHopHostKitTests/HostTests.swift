@@ -38,29 +38,29 @@ final class PinProtocolTests: XCTestCase {
 
 final class RelyingPartyTests: XCTestCase {
     func testWhichSitesAPageMayAskFor() {
-        XCTAssertEqual(RelyingParty.host(ofOrigin: "https://dev.stlpos.com"), "dev.stlpos.com")
+        XCTAssertEqual(RelyingParty.host(ofOrigin: "https://dev.example.com"), "dev.example.com")
         XCTAssertEqual(RelyingParty.host(ofOrigin: "http://localhost:8766"), "localhost")
-        XCTAssertNil(RelyingParty.host(ofOrigin: "http://dev.stlpos.com"))
+        XCTAssertNil(RelyingParty.host(ofOrigin: "http://dev.example.com"))
         XCTAssertNil(RelyingParty.host(ofOrigin: "null"))
         XCTAssertFalse(PublicSuffixList.shared.isEmpty, "the registry list must ship with the helper")
-        XCTAssertTrue(RelyingParty.allows(rpID: "stlpos.com", host: "dev.stlpos.com"))
-        XCTAssertTrue(RelyingParty.allows(rpID: "stlpos.com", host: "beer-barn-ii.stlpos.com"))
-        XCTAssertTrue(RelyingParty.allows(rpID: "dev.stlpos.com", host: "dev.stlpos.com"))
-        XCTAssertFalse(RelyingParty.allows(rpID: "stlpos.com", host: "evilstlpos.com"))
-        XCTAssertFalse(RelyingParty.allows(rpID: "dev.stlpos.com", host: "stlpos.com"))
-        XCTAssertFalse(RelyingParty.allows(rpID: "com", host: "dev.stlpos.com"))
+        XCTAssertTrue(RelyingParty.allows(rpID: "example.com", host: "dev.example.com"))
+        XCTAssertTrue(RelyingParty.allows(rpID: "example.com", host: "store-1.example.com"))
+        XCTAssertTrue(RelyingParty.allows(rpID: "dev.example.com", host: "dev.example.com"))
+        XCTAssertFalse(RelyingParty.allows(rpID: "example.com", host: "evilexample.com"))
+        XCTAssertFalse(RelyingParty.allows(rpID: "dev.example.com", host: "example.com"))
+        XCTAssertFalse(RelyingParty.allows(rpID: "com", host: "dev.example.com"))
         XCTAssertFalse(RelyingParty.allows(rpID: "github.io", host: "someone.github.io"))
         XCTAssertFalse(RelyingParty.allows(rpID: "co.uk", host: "shop.example.co.uk"))
         // With no registry list, only the page's own host passes.
-        XCTAssertFalse(RelyingParty.allows(rpID: "stlpos.com", host: "dev.stlpos.com", list: PublicSuffixList(text: "")))
+        XCTAssertFalse(RelyingParty.allows(rpID: "example.com", host: "dev.example.com", list: PublicSuffixList(text: "")))
     }
 }
 
 final class HostTests: XCTestCase {
-    let origin = "https://dev.stlpos.com"
+    let origin = "https://dev.example.com"
 
     func createOptions(uv: String = "discouraged", exclude: [String] = []) -> [String: Any] {
-        ["rp": ["id": "stlpos.com", "name": "Streamline"], "challenge": b64u(Data(repeating: 7, count: 32)),
+        ["rp": ["id": "example.com", "name": "Example"], "challenge": b64u(Data(repeating: 7, count: 32)),
          "user": ["id": b64u(Data("user-1".utf8)), "name": "pat", "displayName": "Pat"],
          "pubKeyCredParams": [["type": "public-key", "alg": -7]],
          "authenticatorSelection": ["userVerification": uv],
@@ -68,7 +68,7 @@ final class HostTests: XCTestCase {
     }
 
     func getOptions(_ ids: [String], uv: String = "discouraged", challenge: Data = Data(repeating: 9, count: 32)) -> [String: Any] {
-        ["rpId": "stlpos.com", "challenge": b64u(challenge), "userVerification": uv,
+        ["rpId": "example.com", "challenge": b64u(challenge), "userVerification": uv,
          "allowCredentials": ids.map { ["type": "public-key", "id": $0] }]
     }
 
@@ -93,7 +93,7 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(seen["type"] as? String, "webauthn.get", file: file, line: line)
         XCTAssertEqual(seen["origin"] as? String, origin, file: file, line: line)
         XCTAssertEqual(seen["challenge"] as? String, b64u(challenge), file: file, line: line)
-        XCTAssertEqual(Data(authData.prefix(32)), Data(SHA256.hash(data: Data("stlpos.com".utf8))), file: file, line: line)
+        XCTAssertEqual(Data(authData.prefix(32)), Data(SHA256.hash(data: Data("example.com".utf8))), file: file, line: line)
         XCTAssertEqual(authData[32] & 0x04 != 0, expectVerified, "user verified flag", file: file, line: line)
         XCTAssertTrue(key.isValidSignature(try P256.Signing.ECDSASignature(derRepresentation: signature),
                                            for: authData + Data(SHA256.hash(data: clientData))), file: file, line: line)
@@ -173,7 +173,7 @@ final class HostTests: XCTestCase {
 
     func testAPageCannotAskForAnotherSite() async {
         let card = SoftCard()
-        for bad in ["https://stlpos.com.evil.example", "https://evilstlpos.com", "http://dev.stlpos.com"] {
+        for bad in ["https://example.com.evil.example", "https://evilexample.com", "http://dev.example.com"] {
             let out = await ask(card, "create", createOptions(), origin: bad)
             XCTAssertEqual(out["name"] as? String, "SecurityError", bad)
         }

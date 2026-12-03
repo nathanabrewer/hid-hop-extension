@@ -4,7 +4,7 @@ import Foundation
 /// registries ("com", "co.uk", "github.io") and so which part is one site.
 ///
 /// A login saved for `www.example.co.uk` may be offered on
-/// `login.example.co.uk`, but a login for `nathan.github.io` must never be
+/// `login.example.co.uk`, but a login for `someone.github.io` must never be
 /// offered on `evil.github.io`. That line is drawn here.
 public final class PublicSuffixList {
     public static let shared: PublicSuffixList = {

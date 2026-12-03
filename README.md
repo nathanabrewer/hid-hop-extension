@@ -1,211 +1,158 @@
-# HID-HOP × Cryptnox helper
+# HID-HOP for the browser
 
-Investigate making a **Cryptnox smart card in its USB card reader** do what the
-HID-HOP dongle does in the browser:
+The HID-HOP browser extension and its Mac helper. Together they let a **FIDO2
+card on a USB NFC reader** sign in on web pages in Chrome on macOS. Chrome on
+a Mac does not reach a card on a reader by itself; the extension offers the
+card to the page, and a small native helper talks to the card. The same
+extension can also tell a paired iPhone running the HID-HOP app which login
+field has focus, so the app can offer the right login (see "The phone relay"
+below).
 
-1. **Sign in with FIDO2/WebAuthn** in Chrome/Edge (and Safari if possible), on
-   macOS and Windows.
-2. **Continuous request signing:** after one sign-in, every AJAX call to an API
-   is signed by the card (RFC 9421, the card's own nonce/time where possible).
-   This is the same experience as the dongle's signing console.
+HID-HOP is a hardware security key project: <https://hidhop.dftz.org>.
 
-It will probably need a helper or driver on macOS and Windows. Finding out
-exactly which, and how small it can be, is the point of this project.
+## Install on a Mac
 
-## What already exists (the dongle side)
+1. **The helper.** `HID-HOP-Helper-<version>.pkg` is signed with a Developer
+   ID and notarized by Apple. It installs one program in
+   `/Library/Application Support/HID-HOP/` and registers it with Chrome (and
+   with Edge, Brave and Chromium, where it has not been tried yet). No
+   published download exists yet; until one does, build it as described
+   under "Building the installer".
+2. **The extension.** It is not in the Chrome Web Store yet. Until it is:
+   open `chrome://extensions`, turn on Developer mode, choose **Load
+   unpacked** and pick the `extension/` folder.
+3. Plug in the reader, put the card on it, and reload the page that asks for
+   a security key.
 
-The HID-HOP dongle work this mirrors lives in
-`~/Documents/git/nathanabrewer/hid-hop-firmware`:
+To remove the helper: `sudo "/Library/Application Support/HID-HOP/uninstall.sh"`.
+Remove the extension in the browser.
 
-- `docs/continuous-signing-design.md` (copied to `reference/`): a session key
-  opened by a FIDO2 sign-in whose challenge commits to it. The device signs
-  RFC 9421 bases with its own nonce/created. Attacks, limits, phase-2
-  encryption.
-- `tools/signing-console/` (copied to `tools/`): a local API (`server.py`,
-  python-fido2 + cryptography) and a page that verifies every request with live
-  checks, attack buttons and a latency benchmark. On the dongle it talks
-  **Web Serial**. For the card, the transport is the thing to replace.
-- `scripts/continuous_signing_demo.py` (copied to `reference/`): the same flow
-  from Python.
-- `docs/MILESTONES.md`: what's verified on the dongle (~20 ms per signed
-  request from a precomputed ECDSA pool).
+## How it decides to use the card
 
-## The helper (built, 2026-11-09)
+- **The site is named by the browser, not the page.** The extension takes the
+  page's origin from Chrome (`sender.origin`). The helper refuses a relying
+  party the page may not claim, using WebAuthn's rule and the public suffix
+  list: `dev.example.com` may ask for `example.com`, a page on
+  `someone.github.io` may not ask for `github.io`.
+- **Every use is a click.** When a page asks for a security key and a reader
+  is connected, a small window names the site and offers **Use card**, **Use
+  another method** (the browser's own flow, for a USB key, a phone or a
+  passkey) or **Cancel**. A card left on the reader is never used silently.
+- **No PIN unless the site asks for one.** When a site requires the user to
+  be verified, the window asks for the card's PIN, which goes to the card
+  (PIN protocol 2, or 1 on cards that only have that) and is never kept.
+- **No key for this site on the card:** the browser's own flow takes over.
+- **The helper keeps a log** at `~/Library/Logs/HID-HOP/native-host.log`, on
+  this Mac only: one line per request with the operation, the site's origin,
+  how it ended and the first characters of the credential ID. Never the PIN,
+  the challenge or the whole credential.
 
-`helper/cryptnox_helper.py` is approach A below: a small localhost service,
-no driver. The signing console (`tools/signing-console/`) now uses it in
-place of the dongle's Web Serial link.
+Pages can tell the extension is active: `navigator.credentials.__cryptnox` is
+`true`.
 
-- **FIDO2 with card placement.** `POST /webauthn/create` and `/webauthn/get`
-  take the same JSON options as `navigator.credentials`. The helper waits for
-  the card on the reader, runs CTAP2 on its FIDO applet over PC/SC, and
-  returns WebAuthn JSON. The client-data origin is the request's `Origin`
-  header (set by the browser, not page script); only `--allow-origin` origins
-  are served. On NFC, the card being on the reader is user presence.
-- **RFC 9421 continuous signing.** `POST /sess` speaks the dongle's session
-  messages byte for byte (design doc §2–3): PREPARE makes a P-256 session key;
-  ACTIVATE needs the client data the card signed through this helper in the
-  last 60 s, whose challenge commits to that key; BEGIN/SIGN sign
-  `ecdsa-p256-sha256` bases only with the nonce/created/keyid the helper
-  issued, and only for `@target-uri`s on the session's origin. **Lifting the
-  card off the reader ends the session.**
-- **Trust, stated plainly:** the session key is in the helper process, not on
-  the card. The card vouches for who opened the session and that it's still
-  on the reader. Per-request signatures are as safe as this process. Moving
-  the signing onto the card needs an applet that signs arbitrary P-256
-  digests (Phase 1b).
+## What has been seen working
+
+| What | Seen | Notes |
+|---|---|---|
+| A Cryptnox FIDO2 card on a Cryptnox NFC reader: register a key and sign in, in Chrome on macOS | 2026-11-09 (Python helper), 2026-12-02 and 12-03 (Swift helper) | Apple's built-in CCID driver; nothing else to install |
+| The helper refusing a relying party the page may not claim | 2026-12-03 | from the helper's log |
+| A card PIN asked for and used | software card only | on a real card only the "no PIN set" case has run |
+| A blank JCOP4 card with FIDO2Applet answering as a FIDO2 card on the reader | 2026-12-02 | `scripts/javacard_check.py`; not yet used for a sign-in in a browser |
+| Edge, Brave | not yet tried | the installer registers the helper for both |
+| The installer: install on a Mac with an earlier developer setup | 2026-12-03 | upgrade, uninstall and a fresh Mac not yet tried |
+| The phone relay: pairing, and the app typing a username through a HID-HOP dongle | 2026-11-14 (Python helper) | later message changes run in tests only; the Swift helper does not relay yet |
+
+## The phone relay
+
+The extension can tell a paired iPhone running the HID-HOP app when a login
+field has focus, so the app can put the right login on top and the dongle can
+type it. It never holds a password and never fills a page.
+
+- What is sent is a keyed fingerprint of the site, different in every
+  message, with a counter, a timestamp and a MAC; not the address. The
+  design, message layout and limits are written up with the iPhone app.
+- `extension/fieldguard.js` reports the focused field; `context-bg.js`
+  decides whose focus counts and builds the message (`hopctx.js`); `pair.html`
+  pairs with the phone, which types the key through the dongle.
+- `helper/dongle_link.py` writes the lines to the dongle's serial port and
+  refuses anything that is not a relay line. It holds no key.
+- The relay goes through the Python helper (`helper/`). The Swift helper
+  answers relay requests with "no dongle" for now.
+
+## The repository
+
+| Path | What |
+|---|---|
+| `extension/` | the extension (Manifest V3): the `navigator.credentials` wrapper (`inject.js`), the confirm window, the field labels and the phone relay |
+| `helper-swift/` | the Mac helper in Swift: PC/SC, CTAP2 over ISO 7816, the WebAuthn client, the PIN protocols ([README](helper-swift/README.md)) |
+| `helper/` | the earlier Python helper: the same card operations plus the phone relay, and a localhost helper for the signing console |
+| `packaging/` | the installer: `build_pkg.sh`, its post-install script and `uninstall.sh` |
+| `scripts/` | card tools: `probe_card.py`, `card_survey.py`, `javacard_check.py`, `card_pin.py`; `install_native_host.sh` for development |
+| `tools/` | `signing-console/` (RFC 9421 request signing with a card-opened session), `webauthn-testbench/`, `card-on-phone/` |
+| `tests/` | the tests below |
+| `docs/` | what the Cryptnox card can do, FIDO2 on a blank Java Card, the virtual-HID research, how password managers hook WebAuthn, and the [research](docs/card-research.md) the project started from |
+| `reference/` | the dongle's continuous-signing design |
+
+## Development
+
+```sh
+cd helper-swift && swift test                 # the WebAuthn client, PIN protocols and message format, against a software card
+swift run hidhop-host --status                # which reader and card this Mac sees
+
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python tests/test_flow.py           # the localhost helper's session rules, software card (ports 8767/8768)
+.venv/bin/python tests/dongle_link_test.py    # the relay accepts one line shape and nothing else
+node tests/hopctx_test.js                     # the relay message format against an independent vector
+```
+
+The browser tests (`tests/*_browser_test.py`, `tests/pm_compat/`) run in
+Playwright's Chromium and use the Python helper:
+
+```sh
+python3 -m venv /tmp/hidhop-pw && /tmp/hidhop-pw/bin/pip install playwright pyserial && /tmp/hidhop-pw/bin/playwright install chromium
+scripts/install_native_host.sh                # registers the Python helper for this account
+.venv/bin/python tests/ext_site.py &          # a plain WebAuthn site on http://localhost:18770
+/tmp/hidhop-pw/bin/python tests/ext_browser_test.py "$PWD"
+scripts/install_native_host.sh --remove       # afterwards
+```
+
+A helper registered for one account takes precedence over the one installed
+for the whole Mac, so remove it when done. The development helper is copied to
+`~/Library/Application Support/Cryptnox/native-host`: macOS privacy protection
+stops programs a browser starts from reading `~/Documents`, `~/Desktop` or
+`~/Downloads`.
+
+Run browser pages on `http://localhost`, not `127.0.0.1`: WebAuthn's RP ID is
+`localhost`.
+
+### Building the installer
+
+```sh
+packaging/build_pkg.sh
+```
+
+It builds a universal helper, signs it with the first "Developer ID
+Application" certificate in the keychain and the package with the first
+"Developer ID Installer" one (`SIGN_NAME`, `SIGN_APP` and `SIGN_PKG` choose
+others), and writes `dist/HID-HOP-Helper-<version>.pkg`. With an App Store
+Connect API key (`NOTARY_KEY_ID`, `NOTARY_ISSUER`, and the key file in
+`~/.appstoreconnect/private_keys/` or `NOTARY_KEY`) or a stored notary profile
+(`NOTARY_PROFILE`) it also notarizes and staples it. No signing material lives
+in this repository.
+
+## Continuous request signing (experiment)
+
+`helper/cryptnox_helper.py` is a localhost helper for the signing console
+(`tools/signing-console/`). After one FIDO2 sign-in with the card, every
+request to an API is signed (RFC 9421, `ecdsa-p256-sha256`) with a session key
+whose public half the card's sign-in vouched for. Lifting the card off the
+reader ends the session. The session key lives in the helper process, not on
+the card: per-request signatures are as safe as that process. On 2026-11-09 a
+real card opened a session in Chrome and 362 requests were signed and accepted
+in it. Design: `reference/continuous-signing-design.md`.
 
 ```sh
 CONSOLE_PORT=8768 .venv/bin/python tools/signing-console/server.py
 .venv/bin/python helper/cryptnox_helper.py --allow-origin http://localhost:8768 --say
-open http://localhost:8768/          # helper defaults to localhost:8767 (?helper= to change)
-.venv/bin/python tests/test_flow.py  # headless, software card: 15 checks
-.venv/bin/python tests/fake_stack.py # the page with a software card (ports 18766/18767)
+open http://localhost:8768/
 ```
-
-| Claim | Status |
-|---|---|
-| macOS sees the reader ("Cryptnox NFC", Apple `ifd-ccid` 1.5.1), no driver needed | verified |
-| Helper session rules, RFC 9421 signing, all console attacks, removal ends session | verified with a software card (test + Chromium) |
-| The Cryptnox card has a FIDO2 applet over this reader: FIDO 2.0/2.1 + U2F, ES256 only, no PIN set, AAGUID 1d1b4e33-76a1-47fb-97a0-14b10d0933f1, ATR 3b8580018073c821100e | verified 2026-11-09 |
-| Real card in Chrome: register, sign in, signed requests accepted (7.1 ms), 362 signed in one session, lifting the card ends it | verified 2026-11-09 |
-| Attack buttons and benchmark numbers on the real card | to record (the card isn't involved per request, so expect the software-card results) |
-| Chrome on macOS can't use the card for WebAuthn by itself (no PC/SC FIDO transport) | to verify (`chrome://device-log`) |
-| Windows Chrome/Edge use it natively via `webauthn.dll` | to verify |
-
-## Any site: the Chrome/Edge extension (built, 2026-11-09)
-
-`extension/` makes the card usable for passkeys and security keys on **any
-site** in Chrome, Edge, Brave or Chromium on macOS, with no driver and no
-Apple entitlement. It wraps `navigator.credentials`. When a site asks and a
-reader is connected, a small window names the site and offers **Use Cryptnox
-card**, **Use another method** (the browser's normal flow) or **Cancel**. The
-click is the approval, so a card left on the reader can't be used silently.
-The origin comes from Chrome (`sender.origin`), not the page. A native
-messaging host (`helper/native_host.py`) talks to the card over PC/SC.
-Passkey autofill (conditional mediation) stays with the browser. If the card
-has no credential for the site, the browser takes over.
-
-```sh
-scripts/install_native_host.sh       # host -> ~/Library/Application Support/Cryptnox/native-host
-# chrome://extensions -> Developer mode -> Load unpacked -> extension/
-.venv/bin/python tests/ext_site.py   # a plain WebAuthn site on http://localhost:18770
-```
-
-The host is installed outside `~/Documents` on purpose: macOS privacy
-protection blocks processes started by the browser from reading it
-("Operation not permitted").
-
-Verified in Playwright Chromium with a software card (`tests/ext_browser_test.py`):
-the site's server accepted the registration and the sign-in; the page saw a
-real `PublicKeyCredential` (transports `nfc`, ES256 public key); closing the
-window gave the site `NotAllowedError`. Real card in real Chrome: to verify.
-
-Making every browser and app see the card (a virtual USB FIDO key) needs
-Apple's restricted `com.apple.developer.hid.virtual.device` entitlement; see
-`docs/macos-virtual-hid.md`.
-
-## Telling the phone which login field has focus (built, 2026-11-14)
-
-The extension is now the one HID-HOP extension (same ID). Besides the card and
-the field label, it tells a paired iPhone when a login field has focus, so the
-HID-HOP app can put the right login on top and the dongle can type it. It
-never holds a password and never fills a page.
-
-- What is sent is a keyed fingerprint of the site, different every message,
-  with a counter, a timestamp and a MAC. Not the address. Design, message
-  layout and limits: `hid-hop-ios/docs/browser-context.md`.
-- `extension/fieldguard.js` reports the focused field; `context-bg.js` decides
-  whose focus counts and builds the message (`hopctx.js`); `pair.html` pairs
-  with the phone, which types the key through the dongle.
-- `helper/dongle_link.py` writes the lines to the dongle's serial port and
-  refuses anything that is not a relay line. It holds no key.
-- Re-run `scripts/install_native_host.sh` after changing `helper/*.py`, and
-  reload the extension in `chrome://extensions`.
-
-```sh
-node tests/hopctx_test.js                      # message format against an independent vector
-.venv/bin/python tests/dongle_link_test.py     # the helper relays one line shape and nothing else
-python -m venv /tmp/hidhop-pw && /tmp/hidhop-pw/bin/pip install playwright pyserial && /tmp/hidhop-pw/bin/playwright install chromium
-/tmp/hidhop-pw/bin/python tests/context_browser_test.py "$PWD"   # Chromium + the real helper + a stand-in dongle
-```
-
-Not yet run against a real dongle and phone.
-
-## Why the card is harder
-
-Status: **K** = known from our own work · **V** = to verify early in this
-project.
-
-| Path from the browser | Dongle | Card in a USB CCID reader |
-|---|---|---|
-| WebAuthn (navigator.credentials) | Works: the dongle is a USB **HID** FIDO key (K) | The reader is **CCID** (USB class 0x0B), not HID. On macOS, browsers' FIDO stacks don't use smart-card readers, as far as we know (V). Windows' WebAuthn API supports FIDO2 over smart-card/NFC readers (V: Windows 10 1903+). |
-| Web Serial | The dongle has a CDC serial port (K) | No serial port (V: confirm the reader's interfaces) |
-| WebUSB | n/a | Chrome blocks protected interface classes, which include smart card (V) |
-| WebHID | FIDO usage page is blocked (K) | n/a, not HID |
-| Native helper (PC/SC) | n/a | macOS (CryptoTokenKit / PC/SC) and Windows (WinSCard) talk to CCID readers with no extra driver (V) |
-
-## Approaches to evaluate
-
-**A. Helper app, no driver.** A small native helper (Python first, later Rust or
-Swift/C#) talks to the card over PC/SC. The page reaches it through
-`http://localhost` / WebSocket, as the signing console's API does, or through
-Native Messaging from an extension. Fastest to prototype and the same on
-macOS and Windows. Doesn't make `navigator.credentials` see the card. It
-covers continuous signing, and FIDO sign-in only through the helper's own
-flow.
-
-**B. Make the browser's WebAuthn see the card.**
-- **Windows:** first test whether it works natively (Windows Hello/WebAuthn with
-  a smart-card reader). If it does, nothing to build for sign-in.
-- **macOS:** a virtual **CTAPHID** device that bridges HID reports to the card's
-  CTAP-over-APDU (`NFCCTAP_MSG`). Options:
-  - `IOHIDUserDevice` (user space; needs Apple's restricted virtual-HID
-    entitlement, V);
-  - a **DriverKit** HID system extension (entitlements, notarization, user
-    approval, V).
-
-  Lead time for entitlements is the risk. Find out first.
-- **Windows (if not native):** a Virtual HID Framework (VHF) driver, or a UMDF
-  HID minidriver (needs driver signing, V).
-
-**C. Card-side capabilities decide the signing story.** Does the card have a
-FIDO2 applet (AID `A0000006472F0001`)? Does a wallet/signing applet expose
-generic ECDSA? On which curve? RFC 9421 registers `ecdsa-p256-sha256`.
-secp256k1 would need a non-standard alg. Can it hold a session key, or only
-sign with a fixed key? This decides whether we can copy the dongle's session
-model or need a variant.
-
-## Plan
-
-**Phase 0: identify the hardware.** Exact reader model (VID/PID, `system_profiler
-SPUSBDataType`, `SPSmartCardsDataType`) and card model/applets. Cryptnox's public
-docs and SDKs: what APDUs they document.
-
-**Phase 1: probe from Python** (`scripts/probe_card.py`). ATR, SELECT FIDO
-applet, CTAP2 GetInfo over PC/SC (`fido2.pcsc`). Then make and get an assertion
-from Python. Phase 1b if there's no FIDO applet: the vendor applet's
-sign-digest APDU.
-
-**Phase 2: approach A end to end.** Point the signing console's page at a
-local helper that talks to the card. Same checks, attacks and benchmark, so
-the numbers compare directly with the dongle's.
-
-**Phase 3: browser WebAuthn with the card.** Windows native test, then the
-macOS virtual-HID bridge feasibility (entitlement answer before code).
-
-**Phase 4: package.** Decide helper vs driver per OS, installer and signing.
-
-## Setup
-
-```sh
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python scripts/probe_card.py
-# Signing console (still dongle/Web Serial until Phase 2 swaps the transport):
-.venv/bin/python tools/signing-console/server.py   # http://localhost:8766
-# WebAuthn test bench (any FIDO key): serve tools/webauthn-testbench on localhost
-python3 -m http.server 8765 --directory tools/webauthn-testbench
-```
-
-Run browser pages on `http://localhost`, not `127.0.0.1`: WebAuthn's RP ID is
-`localhost`.

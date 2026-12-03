@@ -9,16 +9,18 @@
 #       file is ~/.appstoreconnect/private_keys/AuthKey_<key id>.p8
 #   NOTARY_PROFILE=name packaging/build_pkg.sh   the same, with a keychain profile
 #
-# SIGN_APP and SIGN_PKG pick the certificates (a name or a fingerprint); the
-# defaults take the first "Developer ID" pair in the keychain for SIGN_NAME.
+# SIGN_APP and SIGN_PKG pick the certificates (a name or a fingerprint). By
+# default they are the first "Developer ID Application" and "Developer ID
+# Installer" certificates in the keychain whose holder starts with SIGN_NAME;
+# with SIGN_NAME unset, the first of each.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SIGN_NAME="${SIGN_NAME:-Nathan Brewer}"
+SIGN_NAME="${SIGN_NAME:-}"
 # By fingerprint, because a keychain may hold two certificates of one name.
 pick() { security find-identity -v | awk -v want="$1: $SIGN_NAME" 'index($0, want) { print $2; exit }'; }
 SIGN_APP="${SIGN_APP:-$(pick "Developer ID Application")}"
 SIGN_PKG="${SIGN_PKG:-$(pick "Developer ID Installer")}"
-[ -n "$SIGN_APP" ] && [ -n "$SIGN_PKG" ] || { echo "no Developer ID certificates for $SIGN_NAME"; exit 1; }
+[ -n "$SIGN_APP" ] && [ -n "$SIGN_PKG" ] || { echo "no Developer ID Application and Installer certificates${SIGN_NAME:+ for $SIGN_NAME}"; exit 1; }
 ID="$(tr -d '[:space:]' < "$ROOT/extension/EXTENSION_ID")"
 NAME=com.hidhop.cryptnox
 OUT="$ROOT/dist"

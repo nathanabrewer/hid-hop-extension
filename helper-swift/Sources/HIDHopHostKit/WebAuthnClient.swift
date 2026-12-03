@@ -36,8 +36,8 @@ public enum RelyingParty {
     }
 
     /// WebAuthn's rule: the relying party is the page's own host, or a parent
-    /// of it that is a site and not a registry. `dev.stlpos.com` may ask for
-    /// `stlpos.com`; a page on `someone.github.io` may not ask for
+    /// of it that is a site and not a registry. `dev.example.com` may ask for
+    /// `example.com`; a page on `someone.github.io` may not ask for
     /// `github.io`. Without the registry list, only the exact host passes.
     public static func allows(rpID: String, host: String, list: PublicSuffixList = .shared) -> Bool {
         if rpID == host { return true }

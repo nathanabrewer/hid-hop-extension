@@ -1,5 +1,5 @@
 // Runs in the page's own JS world (MAIN). Routes navigator.credentials
-// create/get for public-key credentials to the Cryptnox card when the user
+// create/get for public-key credentials to the card on the reader when the user
 // chooses it, and falls back to the browser's own WebAuthn otherwise.
 //
 // This script only translates. It never decides the origin: bridge.js passes

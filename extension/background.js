@@ -1,4 +1,4 @@
-// Decides, per WebAuthn call, whether the Cryptnox card handles it. The user
+// Decides, per WebAuthn call, whether the card on the reader handles it. The user
 // chooses in a small window that names the site, so a card left on the
 // reader can't be used silently by whatever page is open.
 const HOST = 'com.hidhop.cryptnox';

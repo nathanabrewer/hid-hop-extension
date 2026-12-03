@@ -27,7 +27,14 @@ served on http://*.localhost:18790. Checks:
      toolbar popup says a request is waiting meanwhile;
  14. a helper older than 0.6.0, or one that gives no version, is asked only
      its version: the page gets the browser's flow and the popup says the
-     helper needs updating; a development helper is named as one.
+     helper needs updating; a development helper is named as one;
+ 15. once the PIN field is up, a fragment change or history.pushState does
+     not end the request; a real navigation ends it, and the window stays
+     open with its PIN field emptied and disabled, until the person closes it;
+ 16. the time limit reached while the PIN field is up ends the request the
+     same way: the window stays, the page gets the browser's error;
+ 17. a card operation started before the time limit finishes, and its
+     result reaches the page.
 
     python -m venv /tmp/pw && /tmp/pw/bin/pip install playwright && /tmp/pw/bin/playwright install chromium
     /tmp/pw/bin/python tests/card_rules_browser_test.py "$PWD"
@@ -61,6 +68,9 @@ while True:
         reply = {{"version": v}} if v != "none" else {{"error": "unknown op", "name": "NotSupportedError"}}
     elif op == "status": reply = {{"reader": "Test reader", "card": True}}
     elif rp == "pin-2": reply = {{"need": "pin", "wrong": False, "retries": 2}}
+    elif rp == "slow":
+        import time; time.sleep(5)
+        reply = {{"error": "stand-in helper: slow card", "name": "InvalidStateError"}}
     elif rp == "pin-0": reply = {{"need": "pin", "wrong": False, "retries": 0}}
     elif rp == "nokey": reply = {{"fallback": True, "why": "no credential for this site on the card"}}
     else: reply = {{"error": "stand-in helper: card state text", "name": "NotAllowedError"}}
@@ -345,16 +355,81 @@ with sync_playwright() as p:
     check("14 a development helper gets the window", w is not None)
     if w:
         w.wait_for_load_state(); pause(0.3)
-        check("14 the window names a development helper", "development helper (0.6.0-dev)" in w.inner_text("#note"), w.inner_text("#note"))
+        check("14 the window names a development helper", "development helper (0.6.0-dev)" in w.inner_text("#dev"), w.inner_text("#dev"))
         w.click("#cancel")
     settle(pd); pd.close()
     (udd / "version").write_text("0.7.1")
     pn = ctx.new_page(); pn.goto(f"http://app.localhost:{PORT}/"); pn.bring_to_front()
     pn.evaluate("started()")
     w = wait_confirm()
-    check("14 a later release gets the window, with no development note", w is not None and "development" not in w.inner_text("#note"))
+    check("14 a later release gets the window, with no development note", w is not None and not w.is_visible("#dev"))
     if w: w.click("#cancel")
     settle(pn); pn.close()
+    (udd / "version").write_text("0.6.0")
+
+    def dead(w):
+        return w.evaluate("""(() => { const p = document.getElementById('pin'), u = document.getElementById('use');
+            return p.disabled && p.value === '' && u.hidden && /request has ended/.test(document.getElementById('status').textContent); })()""")
+
+    # 15. The page can't end an engaged request without leaving; leaving leaves the window.
+    pe = ctx.new_page(); pe.goto(f"http://app.localhost:{PORT}/"); pe.bring_to_front()
+    pe.evaluate("started({ rpName: 'pin-2', extra: { timeout: 60000 } })")
+    w = wait_confirm()
+    if w:
+        use_after_arming(w)
+        check("15 the PIN field is up", w.evaluate("!document.getElementById('pinRow').hidden"))
+        w.fill("#pin", "12")
+        pe.evaluate("location.hash = 'moved'; history.pushState({}, '', '/elsewhere')"); pause(1.5)
+        check("15 a fragment change and pushState leave the window and the request",
+              w in ctx.pages and not w.is_closed() and w.evaluate("!document.getElementById('pin').disabled") and pe.evaluate("window.result") is None,
+              str(pe.evaluate("window.result")))
+        pe.goto(f"http://app.localhost:{PORT}/next"); pause(1.5)
+        check("15 a real navigation ends the request, and the window stays open", not w.is_closed())
+        check("15 the window's PIN field is emptied and disabled, 'Use card' is gone", not w.is_closed() and dead(w),
+              w.inner_text("#status") if not w.is_closed() else "closed")
+        if not w.is_closed():
+            w.keyboard.type("34"); pause(0.2)
+            check("15 keys typed into the ended window go nowhere", w.evaluate("document.getElementById('pin').value") == "")
+            w.click("#cancel"); pause(0.5)
+            check("15 the person closes it", w.is_closed())
+    else:
+        check("15 the window opens", False)
+    pe.close()
+
+    # 16. The time limit while the PIN field is up.
+    pl = ctx.new_page(); pl.goto(f"http://app.localhost:{PORT}/"); pl.bring_to_front()
+    t0 = time.time()
+    pl.evaluate("started({ rpName: 'pin-2', extra: { timeout: 1 } })")
+    w = wait_confirm()
+    if w:
+        use_after_arming(w)
+        w.fill("#pin", "12")
+        r = settle(pl, timeout=20)
+        pause(0.5)
+        check("16 the page gets the browser's error at the limit", r is not None and "NotAllowedError" in r and time.time() - t0 < 16, str(r))
+        check("16 the window stays open, its PIN field emptied and disabled", not w.is_closed() and dead(w),
+              w.inner_text("#status") if not w.is_closed() else "closed")
+        if not w.is_closed(): w.click("#cancel")
+    else:
+        check("16 the window opens", False)
+    pl.close()
+
+    # 17. A card operation that runs past the limit still answers the page.
+    ps = ctx.new_page(); ps.goto(f"http://app.localhost:{PORT}/"); ps.bring_to_front()
+    t0 = time.time()
+    ps.evaluate("started({ rpName: 'slow', extra: { timeout: 1 } })")
+    w = wait_confirm()
+    if w:
+        w.wait_for_load_state()
+        while time.time() - t0 < 7: pause(0.2)
+        w.hover("#cancel"); w.click("#use")
+        r = settle(ps, timeout=20)
+        took = time.time() - t0
+        check("17 the card's answer reaches the page after the limit", r is not None and "InvalidStateError" in r and took > 10.5, f"{r} after {took:.1f}s")
+        if not w.is_closed(): w.click("#cancel")
+    else:
+        check("17 the window opens", False)
+    ps.close()
 
     ctx.close()
 server.shutdown()

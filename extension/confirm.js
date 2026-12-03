@@ -6,12 +6,36 @@ const $ = s => document.getElementById(s);
 const HOST = 'com.hidhop.host';
 const native = msg => new Promise(resolve => chrome.runtime.sendNativeMessage(HOST, msg, r =>
   resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message, name: 'NotAllowedError' } : r)));
-const finish = result => chrome.runtime.sendMessage({ type: 'confirm-result', id, result });
+// The person's own answer ends the request, and the window closes itself.
+let finishing = false;
+const report = result => { finishing = true; return chrome.runtime.sendMessage({ type: 'confirm-result', id, result }).catch(() => {}); };
+const finish = result => report(result).finally(() => window.close());
 // What a page learns when the card path fails: the error's name and the
 // browser's own words, not the card's state.
 const forPage = r => ({ error: 'The operation either timed out or was not allowed.', name: r.name || 'NotAllowedError' });
 
-let req = null, busy = false, poll = 0, armTimer = 0, useFocusedAt = 0, moved = false, pointerAt = null;
+let req = null, busy = false, ended = false, poll = 0, armTimer = 0, useFocusedAt = 0, moved = false, pointerAt = null;
+
+// The request ended without the person (its time ran out, or the page that
+// asked went away) after this window had used the card. The extension doesn't
+// close this window then: the keyboard would go to the page that asked, with
+// the rest of a PIN being typed. The PIN field is emptied and disabled, keys
+// typed now go nowhere, and the person closes the window.
+function endHere(text) {
+  if (ended) return;
+  ended = busy = true;
+  clearInterval(poll); clearTimeout(armTimer);
+  $('pin').value = ''; $('pin').disabled = true;
+  $('use').hidden = $('other').hidden = true;
+  $('status').className = 'muted';
+  $('status').textContent = text;
+  $('cancel').disabled = false; $('cancel').textContent = 'Close';
+  $('cancel').onclick = () => window.close();
+}
+const endedText = 'This request has ended. Nothing more is sent to the card. Close this window when you are ready.';
+chrome.runtime.onMessage.addListener(m => {
+  if (m && m.type === 'request-ended' && m.id === id && !finishing) endHere(endedText);
+});
 
 // A click counts only once the pointer has been seen in two places in this
 // window: if the window opens under a pointer that a page keeps clicking in
@@ -55,7 +79,7 @@ async function start() {
   if (r.op === 'create' && ['direct', 'indirect'].includes(r.publicKey && r.publicKey.attestation)) {
     notes.push('This site also asks which model of card you use. If you choose Use card, it is told.');
   }
-  if (r.devHelper) notes.push(`A development helper (${r.devHelper}) is answering, not an installed release.`);
+  if (r.devHelper) { $('dev').textContent = `A development helper (${r.devHelper}) is answering, not an installed release.`; $('dev').hidden = false; }
   if (notes.length) { $('note').textContent = notes.join(' '); $('note').hidden = false; }
   $('card').textContent = r.card ? 'Card on the reader.' : 'Place your card on the reader.';
   showCard();
@@ -78,20 +102,22 @@ async function useCard() {
   for (const b of document.querySelectorAll('button')) b.disabled = true;
   $('status').className = 'muted';
   $('status').textContent = 'Keep the card on the reader…';
-  // Is anyone still waiting for this? If the page went away, leave the card alone.
-  const wanted = await chrome.runtime.sendMessage({ type: 'confirm-wanted', id }).catch(() => false);
-  if (!wanted) {
-    $('status').textContent = 'The page that asked has gone. Nothing was sent to the card.';
-    setTimeout(() => window.close(), 2000);
-    return;
-  }
+  // Is anyone still waiting for this? If the page went away or the time is
+  // up, leave the card alone.
+  const wanted = await chrome.runtime.sendMessage({ type: 'confirm-start', id }).catch(() => false);
+  if (!wanted) { endHere('This request has ended. Nothing was sent to the card. Close this window when you are ready.'); return; }
   const pin = $('pin').value || undefined;
   $('pin').value = '';
   let r = await native({ op: req.op, origin: req.origin, publicKey: req.publicKey, pin });
+  if (ended) return;   // the page went away while the card worked; its answer goes nowhere
   if (r && r.need === 'pin' && r.retries === 0) {
     r = { error: 'The card has blocked its PIN: it has to be reset before it can be used with a PIN.', name: 'NotAllowedError' };
   }
   if (r && r.need === 'pin') {
+    // The PIN field shows only if the request is still alive: its time may
+    // have run out while the card worked.
+    const alive = await chrome.runtime.sendMessage({ type: 'confirm-waiting', id }).catch(() => false);
+    if (!alive || ended) { endHere(endedText); return; }
     $('pinRow').hidden = false; $('pin').focus();
     $('status').textContent = (r.wrong ? 'That PIN was not right.' : 'The card asks for its PIN.') + triesLeft(r.retries);
     busy = false;
@@ -100,11 +126,13 @@ async function useCard() {
   }
   if (r && r.fallback) { $('status').textContent = r.why || 'Handing back to the browser.'; }
   if (r && r.error) {
-    // Say why in the window; the page gets only the error's name.
+    // The page is answered now, with only the error's name; the window says
+    // why and stays until the person closes it.
+    report(forPage(r));
     $('status').textContent = r.error; $('status').className = 'err';
     $('use').hidden = $('other').hidden = true;
     $('cancel').disabled = false; $('cancel').textContent = 'Close'; $('cancel').focus();
-    $('cancel').onclick = () => finish(forPage(r));
+    $('cancel').onclick = () => window.close();
     return;
   }
   finish(r);

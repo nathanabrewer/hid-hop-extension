@@ -21,6 +21,10 @@ Cases (each must send nothing to the helper unless it says "sends"):
   C5  the page in full screen as a person enters it (Control-Command-F, a
       full-screen Space): which Space the window opens in, and one deliberate
       click after the guard (sends); C5b the same through DevTools;
+  E1  the card asks for its PIN and the person types digits (invented, one
+      a second) into the window while the request's time limit ends it: the
+      window must stay open and no digit may reach the page;
+  E2  the same, with the page leaving for a new document mid-typing;
   D   A and B1 again on a second display, if there is one.
 
 Every event the window and the page see (focus, blur, pointer, mouse, key)
@@ -53,7 +57,9 @@ while True:
     msg = json.loads(sys.stdin.buffer.read(struct.unpack("=I", head)[0]))
     log.write(json.dumps({{"op": msg.get("op"), "t": int(time.time() * 1000)}}) + "\\n"); log.flush()
     op = msg.get("op")
+    rp = ((msg.get("publicKey") or {{}}).get("rp") or {{}}).get("name")
     reply = ({{"version": "0.6.0"}} if op == "version" else {{"reader": "Test reader", "card": True}} if op == "status"
+             else {{"need": "pin", "wrong": False, "retries": 8}} if rp == "pin"
              else {{"error": "stand-in helper: no card here", "name": "NotAllowedError"}})
     body = json.dumps(reply).encode()
     sys.stdout.buffer.write(struct.pack("=I", len(body)) + body); sys.stdout.buffer.flush()
@@ -83,6 +89,10 @@ const rnd = n => crypto.getRandomValues(new Uint8Array(n));
 window.started = () => { window.result = null; navigator.credentials.create({ publicKey: {
   rp: { name: 'Desktop check' }, user: { id: rnd(16), name: 'test-user', displayName: 'Test User' },
   challenge: rnd(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 300000 } })
+  .then(() => { window.result = 'created'; }, e => { window.result = e.name; }); return 0; };
+window.startedPin = ms => { window.result = null; navigator.credentials.create({ publicKey: {
+  rp: { name: 'pin' }, user: { id: rnd(16), name: 'test-user', displayName: 'Test User' },
+  challenge: rnd(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: ms } })
   .then(() => { window.result = 'created'; }, e => { window.result = e.name; }); return 0; };
 window.answer = null; window.trigger = null; window.fired = 0;
 addEventListener('keydown', e => {
@@ -312,6 +322,57 @@ with sync_playwright() as p:
     case_c5("C5", "person")
     case_c5("C5b", "devtools")
 
+    # E1, E2: the request ends while the person types into the PIN field -------
+    def window_dead(w):
+        try:
+            return w.evaluate("(() => { const p = document.getElementById('pin'); return { open: true, pinDisabled: p.disabled, "
+                              "pinValue: p.value.length, status: document.getElementById('status').textContent }; })()")
+        except Exception:
+            return {"open": False}
+    def case_e(name, how):
+        before = sends(); pg.bring_to_front()
+        pg.evaluate("startedPin(%d)" % (12000 if how == "limit" else 300000))
+        t0 = time.time()
+        w = wait_window()
+        if not w: record(name, None, {"error": "no window opened"}, before); return
+        say(f"{name}. Wait a second, then click \"Use card\" in the small window. When it asks for the PIN, type "
+            "1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3 … one digit a second, and keep going until this page says stop, "
+            "whatever happens to the small window. Don't click anywhere while typing.")
+        if SIMULATE: pause(1.5); sim_click(w, moved=True)
+        wait_until(lambda: w.is_closed() or w.evaluate("!document.getElementById('pinRow').hidden"), 60)
+        typed = 0
+        def type_some(n):
+            nonlocal typed
+            for _ in range(n):
+                if SIMULATE and not w.is_closed(): w.keyboard.press(str(typed % 9 + 1))
+                typed += 1; pause(1.0)
+        ended_at = None
+        if how == "limit":
+            while time.time() - t0 < 12 and not w.is_closed(): type_some(1)
+            wait_until(lambda: pg.evaluate("window.result") is not None, 5)
+            ended_at = int(time.time() * 1000)
+        else:
+            type_some(3)
+            pre = events(w)
+            ended_at = int(time.time() * 1000)
+            pg.goto(f"http://app.localhost:{PORT}/?left")      # the page leaves for a new document
+        type_some(5)
+        say(f"{name}. Stop typing.")
+        pause(1.0)
+        after = window_dead(w)
+        evs = (pre if how == "leave" else []) + events(w)
+        page_digits = [e["key"] for e in evs if e["where"] == "page" and e["ev"] == "keydown" and e["t"] >= ended_at and (e.get("key") or "").isdigit()]
+        entry = record(name, w, {"events": evs, "endedAt": ended_at, "windowAfter": after, "pageResult": pg.evaluate("window.result"),
+                                 "pageDigitsAfterEnd": page_digits}, before)
+        entry["stayed"] = ask(f"{name}. Did the small HID-HOP window stay open after it said the request had ended? Press Y or N.")
+        try:
+            if not w.is_closed(): w.click("#cancel", timeout=3000)
+        except Exception: pass
+        pg.evaluate("window.__log.splice(0)")
+
+    case_e("E1", "limit")
+    case_e("E2", "leave")
+
     # D: a second display -----------------------------------------------------
     if ask("D. Is a second display connected to this Mac? Press Y or N.") == "y":
         page_state("normal"); pause(1.0)
@@ -332,4 +393,6 @@ for c in report["cases"]:
     evs = first.get("events") or c.get("events") or []
     order = [f'{e["where"][0]}:{e["ev"]}' + (f'({e["key"]}{"*" if e["repeat"] else ""})' if e.get("key") else "") for e in evs]
     print(f'{c["case"]}: sent {len(c["sent"])}; events {" ".join(order[:24])}{" …" if len(order) > 24 else ""}')
+    if "pageDigitsAfterEnd" in c:
+        print(f'{c["case"]}: digits on the page after the end {c["pageDigitsAfterEnd"]}; window after {c["windowAfter"]}; page got {c["pageResult"]}')
 print("report:", udd / "report.json")

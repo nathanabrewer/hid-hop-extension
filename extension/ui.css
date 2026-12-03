@@ -11,6 +11,7 @@ input { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #
 label { font-size: 13px; }
 .row { display: flex; align-items: center; gap: 8px; }
 .err { color: #d14343; }
+.warn { color: #b8690f; font-weight: 600; border-left: 3px solid #d9892b; padding-left: 8px; }
 .status { list-style: none; padding: 0; margin: 8px 0 12px; }
 .status li { display: flex; gap: 9px; align-items: baseline; margin: 7px 0; font-size: 13px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; position: relative; top: -1px; }

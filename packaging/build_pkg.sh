@@ -36,6 +36,12 @@ cd "$ROOT/helper-swift"
 swift build -c release --arch arm64 --arch x86_64
 BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
 VERSION="$("$BIN/hidhop-host" --version)"
+# The extension marks a helper whose version ends in -dev as a development
+# build in its window; a release package carries a plain release number.
+if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$'; then
+  echo "build_pkg.sh: refusing to package helper version '$VERSION': a release needs X.Y.Z" >&2
+  exit 1
+fi
 
 # Everything lives under /Library: one install serves every account on the
 # Mac, and nothing sits in a folder macOS keeps browsers' helpers out of.

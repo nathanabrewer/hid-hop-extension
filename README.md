@@ -47,7 +47,14 @@ Remove the extension in the browser.
   method** (the browser's own flow, for a USB key, a phone or a passkey) or
   **Cancel**. Cancel has the focus; **Use card** only works once the window
   has been in front for a second, and from the keyboard only after it has held
-  the focus for a moment. The window closes if the page that asked goes away.
+  the focus for a moment. Before you choose, the window closes if the page
+  that asked goes away (it loads a new page, or its tab closes) or the
+  request's time runs out. Once the window has used the card, nothing closes
+  it for you: if the request ends then, the window empties and disables the
+  PIN field, sends nothing more to the card and waits for you to close it, so
+  the rest of a PIN you are typing can't land in the page. A card operation
+  you started finishes, and its answer reaches the page if the page still
+  waits.
 - **No PIN unless the site asks for one.** When a site requires the user to be
   verified, the window asks for the card's PIN, which goes to the card (PIN
   protocol 2, or 1 on cards that only have that) and is never kept.

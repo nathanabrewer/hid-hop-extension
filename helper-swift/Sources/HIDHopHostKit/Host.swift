@@ -22,7 +22,7 @@ public protocol CardSource {
 /// The origin is the one Chrome reported for the calling frame. The
 /// extension passes it on; a page cannot set it.
 public struct Host {
-    public static let version = "0.5.0"
+    public static let version = "0.6.0"
 
     let cards: CardSource
     /// How long to wait for a card to be put on the reader.

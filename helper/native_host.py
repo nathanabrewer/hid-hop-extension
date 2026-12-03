@@ -13,6 +13,8 @@ are a 4-byte native-endian length followed by JSON. A one-off message
   {"op": "dongle.status"}
       -> {"dongle": device path | null}
 
+  {"op": "version"}
+      -> {"version": "python-dev" | "0.6.0-dev"}
   {"op": "status"}
       -> {"reader": name | null, "card": bool}
   {"op": "create" | "get", "origin": ..., "publicKey": {WebAuthn JSON options},
@@ -239,6 +241,14 @@ def handle(req):
             return write_message({"op": "dongle.sent", **dongle().send(req.get("lines"))})
         if req.get("op") == "dongle.status":
             return write_message(dongle().status())
+        if req.get("op") == "version":
+            # A development helper either way. Its card path is the one from
+            # before helper 0.6.0 (a status check selects the card, and the
+            # card's attestation passes through), so with a real card it gives
+            # a version the extension doesn't offer the card through. The
+            # software card for tests touches no card for a status check and
+            # attests "none", which is what the extension's window says.
+            return respond({"version": "0.6.0-dev" if fake else "python-dev"})
         if req.get("op") == "status":
             if fake:
                 return respond({"reader": "Fake NFC", "card": True})

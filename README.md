@@ -55,6 +55,13 @@ Remove the extension in the browser.
 - **The page learns as little as the browser would tell it:** when the card
   path fails, the page gets the error's name and the browser's usual message;
   the window says what actually went wrong.
+- **Only through a helper that keeps these rules.** The extension and the
+  helper update separately, so the extension asks the helper's version before
+  anything else and uses the card only through helper 0.6.0 or later. With an
+  older helper, sites get the browser's own sign-in and the extension's popup
+  says the helper needs updating. The Python helper in `helper/` is a
+  development helper: the card is not offered through it, except its software
+  card in the tests, and the window says when a development helper answers.
 
 ### What this does not protect against
 

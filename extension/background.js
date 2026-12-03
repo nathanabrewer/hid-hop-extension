@@ -5,6 +5,7 @@
 // active tab of the focused window, top-level document), one request at a
 // time, and a site's request for a built-in passkey is honoured.
 const HOST = 'com.hidhop.host';
+importScripts('helper-version.js');  // which helper the card is offered through
 importScripts('fieldguard-bg.js');   // toolbar badge for the focused field (see fieldguard.js)
 importScripts('context-bg.js');      // tells the paired phone which login field has focus
 
@@ -92,6 +93,11 @@ async function handle(msg, sender) {
   // unless the person allowed security keys on this site.
   const builtInAsked = platformOnly(msg.op, pk);
   if (builtInAsked && !allowKeys) return fallback;
+  // An older helper doesn't keep what the window says, and its status check
+  // selects the card, so it is sent nothing else; the toolbar popup says why.
+  const helper = await native({ op: 'version' });
+  const fit = helperFit(helper && helper.version);
+  if (!fit.ok) return fallback;
   const st = await native({ op: 'status' });
   if (!st || !st.reader) return fallback;     // no reader (or no helper): browser as usual
   if (waiting.size > 0) return fallback;
@@ -102,7 +108,7 @@ async function handle(msg, sender) {
   const timer = setTimeout(() => settle(id, timedOut), limit);
   const result = new Promise(resolve => waiting.set(id, { resolve, tabId: sender.tab.id, host: new URL(origin).host, timer }));
   const rpId = msg.op === 'create' ? (pk.rp && typeof pk.rp.id === 'string' ? pk.rp.id : null) : (typeof pk.rpId === 'string' ? pk.rpId : null);
-  await chrome.storage.session.set({ ['req:' + id]: { op: msg.op, origin, rpId, publicKey: pk, builtInAsked, card: !!st.card } });
+  await chrome.storage.session.set({ ['req:' + id]: { op: msg.op, origin, rpId, publicKey: pk, builtInAsked, card: !!st.card, devHelper: fit.dev ? helper.version : null } });
   try {
     const win = await chrome.windows.create({ url: 'confirm.html?id=' + id, type: 'popup', width: 440, height: 400, focused: true });
     if (waiting.has(id)) waiting.get(id).windowId = win.id;

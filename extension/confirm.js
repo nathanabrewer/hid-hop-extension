@@ -55,6 +55,7 @@ async function start() {
   if (r.op === 'create' && ['direct', 'indirect'].includes(r.publicKey && r.publicKey.attestation)) {
     notes.push('This site also asks which model of card you use. If you choose Use card, it is told.');
   }
+  if (r.devHelper) notes.push(`A development helper (${r.devHelper}) is answering, not an installed release.`);
   if (notes.length) { $('note').textContent = notes.join(' '); $('note').hidden = false; }
   $('card').textContent = r.card ? 'Card on the reader.' : 'Place your card on the reader.';
   showCard();

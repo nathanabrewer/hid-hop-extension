@@ -24,7 +24,10 @@ served on http://*.localhost:18790. Checks:
  11. a click that comes with no pointer movement in the window does nothing;
  12. on a hand-back the page learns only that, not the helper's reason;
  13. a request left open ends at its time limit (10 s at least), and the
-     toolbar popup says a request is waiting meanwhile.
+     toolbar popup says a request is waiting meanwhile;
+ 14. a helper older than 0.6.0, or one that gives no version, is asked only
+     its version: the page gets the browser's flow and the popup says the
+     helper needs updating; a development helper is named as one.
 
     python -m venv /tmp/pw && /tmp/pw/bin/pip install playwright && /tmp/pw/bin/playwright install chromium
     /tmp/pw/bin/python tests/card_rules_browser_test.py "$PWD"
@@ -52,7 +55,11 @@ while True:
     log.write(json.dumps(msg) + "\\n"); log.flush()
     op = msg.get("op")
     rp = ((msg.get("publicKey") or {{}}).get("rp") or {{}}).get("name")
-    if op == "status": reply = {{"reader": "Test reader", "card": True}}
+    if op == "version":
+        try: v = open({str(udd / "version")!r}).read().strip()
+        except OSError: v = "0.6.0"
+        reply = {{"version": v}} if v != "none" else {{"error": "unknown op", "name": "NotSupportedError"}}
+    elif op == "status": reply = {{"reader": "Test reader", "card": True}}
     elif rp == "pin-2": reply = {{"need": "pin", "wrong": False, "retries": 2}}
     elif rp == "pin-0": reply = {{"need": "pin", "wrong": False, "retries": 0}}
     elif rp == "nokey": reply = {{"fallback": True, "why": "no credential for this site on the card"}}
@@ -66,6 +73,10 @@ wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{stand_in}" "$@"\n')
 (udd / "NativeMessagingHosts/com.hidhop.host.json").write_text(json.dumps({
     "name": "com.hidhop.host", "description": "test", "path": str(wrapper), "type": "stdio",
     "allowed_origins": [f"chrome-extension://{ext_id}/"]}))
+
+def ops():
+    if not log.exists(): return []
+    return [m.get("op") for m in map(json.loads, log.read_text().splitlines()) if m.get("op")]
 
 def card_ops():
     if not log.exists(): return []
@@ -312,6 +323,38 @@ with sync_playwright() as p:
     check("13 the request ends at its limit, raised to 10 s", r is not None and "NotAllowedError" in r and 9 <= took <= 16 and not confirm(),
           f"{r} after {took:.1f}s")
     pt.close()
+
+    # 14. Which helper answers.
+    for version, shown in (("0.5.0", "is version 0.5.0"), ("none", "is an older version"), ("0.6.0-dev-x", "is version 0.6.0-dev-x")):
+        (udd / "version").write_text(version)
+        before = len(ops())
+        po = ctx.new_page(); po.goto(f"http://app.localhost:{PORT}/"); po.bring_to_front()
+        po.evaluate("window.replies = []; started()"); pause(1.5)
+        r = po.evaluate("window.replies")
+        check(f"14 helper '{version}': the page gets the browser's flow, no window", not confirm() and r[:1] == [{"fallback": True}], str(r))
+        check(f"14 helper '{version}': it is asked only its version", ops()[before:] == ["version"], str(ops()[before:]))
+        po.close()
+        popup = ctx.new_page(); popup.goto(f"chrome-extension://{ext_id}/popup.html"); pause(1.0)
+        state = popup.inner_text("#state")
+        check(f"14 helper '{version}': the popup says it needs updating", shown in state and "needs 0.6.0 or later" in state, state)
+        popup.close()
+    (udd / "version").write_text("0.6.0-dev")
+    pd = ctx.new_page(); pd.goto(f"http://app.localhost:{PORT}/"); pd.bring_to_front()
+    pd.evaluate("started()")
+    w = wait_confirm()
+    check("14 a development helper gets the window", w is not None)
+    if w:
+        w.wait_for_load_state(); pause(0.3)
+        check("14 the window names a development helper", "development helper (0.6.0-dev)" in w.inner_text("#note"), w.inner_text("#note"))
+        w.click("#cancel")
+    settle(pd); pd.close()
+    (udd / "version").write_text("0.7.1")
+    pn = ctx.new_page(); pn.goto(f"http://app.localhost:{PORT}/"); pn.bring_to_front()
+    pn.evaluate("started()")
+    w = wait_confirm()
+    check("14 a later release gets the window, with no development note", w is not None and "development" not in w.inner_text("#note"))
+    if w: w.click("#cancel")
+    settle(pn); pn.close()
 
     ctx.close()
 server.shutdown()

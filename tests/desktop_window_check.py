@@ -52,7 +52,9 @@ while True:
     if len(head) < 4: break
     msg = json.loads(sys.stdin.buffer.read(struct.unpack("=I", head)[0]))
     log.write(json.dumps({{"op": msg.get("op"), "t": int(time.time() * 1000)}}) + "\\n"); log.flush()
-    reply = {{"reader": "Test reader", "card": True}} if msg.get("op") == "status" else {{"error": "stand-in helper: no card here", "name": "NotAllowedError"}}
+    op = msg.get("op")
+    reply = ({{"version": "0.6.0"}} if op == "version" else {{"reader": "Test reader", "card": True}} if op == "status"
+             else {{"error": "stand-in helper: no card here", "name": "NotAllowedError"}})
     body = json.dumps(reply).encode()
     sys.stdout.buffer.write(struct.pack("=I", len(body)) + body); sys.stdout.buffer.flush()
 ''')

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Versions before 0.5.0 registered the helper with the browsers as
+# com.hidhop.cryptnox, the name an earlier per-user developer install also
+# used; a per-user registration takes precedence over this one. The helper is
+# now com.hidhop.host. Remove the old registrations for the whole Mac. Files
+# in people's home folders are left alone: root does not follow paths a user
+# controls.
+for dir in "Google/Chrome" "Microsoft/Edge" "Application Support/Chromium" "Application Support/BraveSoftware/Brave-Browser"; do
+  rm -f "/Library/$dir/NativeMessagingHosts/com.hidhop.cryptnox.json"
+done
+exit 0

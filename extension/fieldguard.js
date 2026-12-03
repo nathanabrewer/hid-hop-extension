@@ -101,8 +101,11 @@
   const chip = shadow.querySelector('.chip');
   let current = null, settings = { enabled: true, showOther: true };
 
-  chrome.storage.local.get({ fieldGuard: settings }, r => { settings = r.fieldGuard; });
-  chrome.storage.onChanged.addListener(c => { if (c.fieldGuard) { settings = c.fieldGuard.newValue; render(); } });
+  // Settings come from the extension's service worker: content scripts have
+  // no access to the extension's storage.
+  try {
+    chrome.runtime.sendMessage({ type: 'fieldguard-settings' }, r => { void chrome.runtime.lastError; if (r) settings = r; });
+  } catch (e) { /* extension reloaded */ }
 
   function report(kind) {
     try { chrome.runtime.sendMessage({ type: 'fieldguard', kind, site: location.hostname }); } catch (e) { /* extension reloaded */ }

@@ -144,10 +144,14 @@ def run(op, origin, options, pin):
 
 
 def run_fake(op, origin, options, pin):
-    sys.path.insert(0, str(HERE.parent / "tests"))   # repo layout; installed copies sit next to this file
+    # Tests only: the software card is never installed, and its state lives
+    # where the test says (a folder of its own), never in a shared one.
+    sys.path[:0] = [str(HERE), str(HERE.parent / "tests")]
     import pickle
     from fake_card import FakeCard, FakeReader
-    state = Path(os.environ.get("CRYPTNOX_HOST_FAKE_STATE", "/tmp/cryptnox-fake-card.pickle"))
+    if not os.environ.get("CRYPTNOX_HOST_FAKE_STATE"):
+        return {"error": "test mode needs CRYPTNOX_HOST_FAKE_STATE", "name": "NotAllowedError"}
+    state = Path(os.environ["CRYPTNOX_HOST_FAKE_STATE"])
     reader = FakeReader()
     card = FakeCard(reader)
     from cryptography.hazmat.primitives import serialization

@@ -1,6 +1,6 @@
 # What this Cryptnox card can do
 
-Probed 2026-11-09 on the owner's card in the Cryptnox NFC reader with
+Probed 2026-11-09 on one retail Cryptnox card in the Cryptnox NFC reader with
 `scripts/card_survey.py` (read-only: SELECT, GET DATA, CTAP2 GetInfo) and a
 DESFire GetVersion. **V** = verified on this card; **D** = from Cryptnox docs.
 
@@ -10,7 +10,7 @@ DESFire GetVersion. **V** = verified on this card; **D** = from Cryptnox docs.
   recognition data lists GlobalPlatform, SCP03 and Java Card OIDs. **V** The
   card-manager keys are Cryptnox's, so we can't load our own applets.
   (Inferred: blank keys would be unusual for a retail card.)
-- 7-byte NXP UID `04 84 23 02 5F 76 80`, the same on every tap. **V** A
+- A fixed 7-byte NXP UID, the same on every tap. **V** A
   fixed UID can be read by any NFC reader without a PIN, so the card can be
   recognized (tracked) by anyone who taps it.
 

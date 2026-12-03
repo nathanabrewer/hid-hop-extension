@@ -14,7 +14,7 @@ function hopStatusRows(s) {
   } else {
     rows.push(['warn', `A key arrived on ${day(s.pairedAt)}, but the phone has not confirmed the pairing here. If the phone lists this browser, it works; pair again to see it confirmed.`]);
   }
-  if (s.helper === 'missing') rows.push(['warn', 'The helper is not installed, so nothing reaches the dongle. Run scripts/install_native_host.sh.']);
+  if (s.helper === 'missing') rows.push(['warn', 'Nothing reaches the dongle: the installed helper does not relay to the phone yet.']);
   else if (s.dongle === 'ok') rows.push(['ok', 'The HID-HOP dongle is plugged into this computer.']);
   else if (s.dongle === 'busy') rows.push(['warn', "The dongle's port is in use by another program."]);
   else rows.push(['warn', 'No HID-HOP dongle is plugged into this computer.']);

@@ -23,7 +23,7 @@ const rnd = n => crypto.getRandomValues(new Uint8Array(n));
 window.setup = async () => {
   try {
     const c = await navigator.credentials.create({ publicKey: {
-      rp: { name: 'Bank-like test', id: 'localhost' }, user: { id: rnd(16), name: 'nathan', displayName: 'Nathan' },
+      rp: { name: 'Bank-like test', id: 'localhost' }, user: { id: rnd(16), name: 'test-user', displayName: 'Test User' },
       challenge: rnd(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 4000, hints: ['client-device'],
       authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'required', userVerification: 'required' } } });
     window.credId = c.rawId; return 'created ' + c.authenticatorAttachment;

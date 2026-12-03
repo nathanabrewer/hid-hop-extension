@@ -6,8 +6,8 @@ chrome.runtime.sendMessage({ type: 'hopctx-status' }).then(s => {
 $('pair').onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL('pair.html') });
 chrome.storage.local.get({ enabled: true }).then(({ enabled }) => { $('enabled').checked = enabled; });
 $('enabled').onchange = () => chrome.storage.local.set({ enabled: $('enabled').checked });
-chrome.runtime.sendNativeMessage('com.hidhop.cryptnox', { op: 'status' }, st => {
-  if (chrome.runtime.lastError) { $('state').textContent = 'Helper not installed: run scripts/install_native_host.sh'; return; }
+chrome.runtime.sendNativeMessage('com.hidhop.host', { op: 'status' }, st => {
+  if (chrome.runtime.lastError) { $('state').textContent = 'The HID-HOP helper for Mac is not installed.'; return; }
   $('state').textContent = !st.reader ? 'No card reader connected.' : st.card ? `${st.reader}: card on the reader.` : `${st.reader}: no card.`;
 });
 

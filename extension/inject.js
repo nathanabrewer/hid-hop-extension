@@ -1,5 +1,5 @@
 // Runs in the page's own JS world (MAIN). Routes navigator.credentials
-// create/get for public-key credentials to the Cryptnox card when the user
+// create/get for public-key credentials to the card on the reader when the user
 // chooses it, and falls back to the browser's own WebAuthn otherwise.
 //
 // This script only translates. It never decides the origin: bridge.js passes
@@ -110,6 +110,9 @@
     if (done) { pending.delete(e.data.id); done(e.data.result); }
   });
   const ask = (op, publicKey) => new Promise(resolve => {
+    // A sandboxed frame has an opaque origin: no answer could reach it, and
+    // the extension serves top-level pages only. The browser decides there.
+    if (self.origin === 'null') { resolve({ fallback: true }); return; }
     const id = `${Date.now()}-${++seq}`;
     pending.set(id, resolve);
     window.postMessage({ __cryptnox: 'req', id, op, publicKey }, location.origin === 'null' ? '*' : location.origin);

@@ -173,18 +173,40 @@ def run_fake(op, origin, options, pin):
     return out
 
 
+def outcome(out):
+    """How a card operation ended, in a fixed word: never the site, the key,
+    the PIN or any text a page wrote."""
+    if "need" in out:
+        return "pin-wrong" if out.get("wrong") else "pin-needed"
+    if out.get("fallback"):
+        return "handed-to-browser"
+    if "name" in out:
+        return "failed " + "".join(c for c in str(out["name"]) if c.isascii() and c.isalpha())
+    return "ok" if "id" in out else "no-answer"
+
+
 def log(req, out):
-    """One line per request in ~/Library/Logs/Cryptnox/native-host.log (op,
-    origin, outcome; never the PIN or credential data), for diagnosing why a
-    site got the browser's own flow instead of the card."""
+    """One line per card operation in ~/Library/Logs/HID-HOP/python-helper.log,
+    for diagnosing why a site got the browser's own flow: the time, the
+    operation and how it ended, so the log is not a history of where the
+    card was used. Private to the user (700/600), kept under 256 KB with one
+    older file. The old log, which named sites, is removed."""
+    if req.get("op") not in ("create", "get"):
+        return
     try:
-        d = Path.home() / "Library/Logs/Cryptnox"
-        d.mkdir(parents=True, exist_ok=True)
-        outcome = {k: out[k] for k in ("reader", "card", "fallback", "why", "error", "name", "need", "hint") if k in out}
-        if "id" in out:
-            outcome["credential"] = out["id"][:12] + "…"
-        with open(d / "native-host.log", "a") as f:
-            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {req.get('op')} {req.get('origin', '')} {json.dumps(outcome)}\n")
+        old = Path.home() / "Library/Logs/Cryptnox/native-host.log"
+        if old.exists():
+            old.unlink()
+        d = Path.home() / "Library/Logs/HID-HOP"
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+        f = d / "python-helper.log"
+        if f.exists() and f.stat().st_size > 256 * 1024:
+            f.replace(d / "python-helper.log.1")
+        fd = os.open(f, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "a") as w:
+            w.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} python {req['op']} {outcome(out)}\n")
     except Exception:
         pass
 

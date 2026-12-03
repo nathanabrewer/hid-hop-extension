@@ -85,6 +85,9 @@ operation with the helper's version, the operation and how it ended (`ok`,
 site, no key, no PIN, nothing a page wrote. It is kept under 256 KB with one
 older file. Helpers before 0.5.0 logged the site of each request in
 `native-host.log`; 0.5.0 deletes that file.
+The Python helper used in development keeps the same kind of line in
+`~/Library/Logs/HID-HOP/python-helper.log` and deletes its old
+`~/Library/Logs/Cryptnox/native-host.log`, which named sites.
 
 ## What has been seen working
 

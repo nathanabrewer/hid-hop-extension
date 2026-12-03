@@ -1,0 +1,65 @@
+#!/bin/sh
+# Builds the macOS installer for the HID-HOP helper: a universal program,
+# signed with a Developer ID, in a signed package, notarized when a notary
+# profile is given.
+#
+#   packaging/build_pkg.sh                 build and sign
+#   NOTARY_PROFILE=name packaging/build_pkg.sh   also notarize and staple
+#       (make the profile once: xcrun notarytool store-credentials name)
+#
+# SIGN_APP and SIGN_PKG pick the certificates (a name or a fingerprint); the
+# defaults take the first "Developer ID" pair in the keychain for SIGN_NAME.
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SIGN_NAME="${SIGN_NAME:-Nathan Brewer}"
+# By fingerprint, because a keychain may hold two certificates of one name.
+pick() { security find-identity -v | awk -v want="$1: $SIGN_NAME" 'index($0, want) { print $2; exit }'; }
+SIGN_APP="${SIGN_APP:-$(pick "Developer ID Application")}"
+SIGN_PKG="${SIGN_PKG:-$(pick "Developer ID Installer")}"
+[ -n "$SIGN_APP" ] && [ -n "$SIGN_PKG" ] || { echo "no Developer ID certificates for $SIGN_NAME"; exit 1; }
+ID="$(tr -d '[:space:]' < "$ROOT/extension/EXTENSION_ID")"
+NAME=com.hidhop.cryptnox
+OUT="$ROOT/dist"
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+
+cd "$ROOT/helper-swift"
+swift build -c release --arch arm64 --arch x86_64
+BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+VERSION="$("$BIN/hidhop-host" --version)"
+
+# Everything lives under /Library: one install serves every account on the
+# Mac, and nothing sits in a folder macOS keeps browsers' helpers out of.
+HOME_DIR="$STAGE/root/Library/Application Support/HID-HOP"
+mkdir -p "$HOME_DIR"
+cp "$BIN/hidhop-host" "$HOME_DIR/"
+cp -R "$BIN/HIDHopHost_HIDHopHostKit.bundle" "$HOME_DIR/"
+cp "$ROOT/packaging/uninstall.sh" "$HOME_DIR/"
+chmod 755 "$HOME_DIR/hidhop-host" "$HOME_DIR/uninstall.sh"
+codesign --force --options runtime --timestamp --identifier com.hidhop.host --sign "$SIGN_APP" "$HOME_DIR/hidhop-host"
+
+# Where each browser looks for helpers installed for the whole Mac.
+for dir in "Google/Chrome" "Microsoft/Edge" "Application Support/Chromium" "Application Support/BraveSoftware/Brave-Browser"; do
+  d="$STAGE/root/Library/$dir/NativeMessagingHosts"
+  mkdir -p "$d"
+  cat > "$d/$NAME.json" <<JSON
+{
+  "name": "$NAME",
+  "description": "HID-HOP: FIDO2 cards in a USB reader, for sign-in on web pages",
+  "path": "/Library/Application Support/HID-HOP/hidhop-host",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://$ID/"]
+}
+JSON
+done
+
+mkdir -p "$OUT"
+pkgbuild --root "$STAGE/root" --identifier com.hidhop.host.pkg --version "$VERSION" --install-location / \
+         --scripts "$ROOT/packaging/scripts" "$STAGE/unsigned.pkg" >/dev/null
+PKG="$OUT/HID-HOP-Helper-$VERSION.pkg"
+productsign --timestamp --sign "$SIGN_PKG" "$STAGE/unsigned.pkg" "$PKG" >/dev/null
+echo "built $PKG"
+if [ -n "$NOTARY_PROFILE" ]; then
+  xcrun notarytool submit "$PKG" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$PKG"
+fi

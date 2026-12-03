@@ -29,7 +29,8 @@ $('use').onclick = async () => {
   const r = await native({ op, origin: req.origin, publicKey: req.publicKey, pin });
   if (r && r.need === 'pin') {
     $('pinRow').hidden = false; $('pin').focus();
-    $('status').textContent = 'The card asks for its PIN.';
+    $('status').textContent = r.wrong ? 'That PIN was not right. Try again.' : 'The card asks for its PIN.';
+    if (r.wrong) $('pin').value = '';
     for (const b of document.querySelectorAll('button')) b.disabled = false;
     return;
   }

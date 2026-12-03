@@ -282,6 +282,34 @@ final class HostTests: XCTestCase {
         }
     }
 
+    /// Browser rules and site demands the helper can't meet are not dropped
+    /// quietly: an over-long account ID is refused as browsers refuse it, and
+    /// an enforced key-protection level goes to the browser.
+    func testWhatTheSiteAskedIsNotQuietlyChanged() async throws {
+        let card = SoftCard()
+        var long = createOptions()
+        var user = long["user"] as! [String: Any]
+        user["id"] = b64u(Data(repeating: 1, count: 65))
+        long["user"] = user
+        let refused = await ask(card, "create", long)
+        XCTAssertEqual(refused["name"] as? String, "TypeError", "\(refused)")
+
+        var enforced = createOptions()
+        enforced["extensions"] = ["credentialProtectionPolicy": "userVerificationRequired", "enforceCredentialProtectionPolicy": true]
+        let handed = await ask(card, "create", enforced)
+        XCTAssertEqual(handed["fallback"] as? Bool, true, "\(handed)")
+
+        var preferred = createOptions()
+        preferred["extensions"] = ["credentialProtectionPolicy": "userVerificationRequired", "enforceCredentialProtectionPolicy": false]
+        let made = await ask(card, "create", preferred)
+        XCTAssertEqual(made["type"] as? String, "public-key", "a preference, not a demand: the card is used")
+        XCTAssertEqual((made["response"] as? [String: Any])?["transports"] as? [String], ["nfc"], "nothing said by the card")
+
+        card.transports = ["nfc", "usb", "made-up"]
+        let described = await ask(card, "create", createOptions())
+        XCTAssertEqual((described["response"] as? [String: Any])?["transports"] as? [String], ["nfc", "usb"], "the card's own words, known ones only")
+    }
+
     func testNoCardAndStatus() async {
         let card = SoftCard()
         card.present = false

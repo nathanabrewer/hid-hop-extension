@@ -78,8 +78,12 @@ public struct WebAuthnClient {
         var options: [String: Bool] = [:]
         var pinProtocols: [Int] = []
         var fido2 = false
+        /// How the card says it can be reached, in WebAuthn's words.
+        var transports: [String] = []
         var pinIsSet: Bool { options["clientPin"] == true }
     }
+
+    static let knownTransports: Set<String> = ["usb", "nfc", "ble", "smart-card", "hybrid", "internal"]
 
     func info() async throws -> Info {
         guard let map = try await card.call(0x04) else { throw CardError.malformed("no description") }
@@ -89,6 +93,7 @@ public struct WebAuthnClient {
             for pair in pairs { if let name = pair.key.stringValue, let on = pair.value.boolValue { info.options[name] = on } }
         }
         info.pinProtocols = (map[6]?.arrayValue ?? []).compactMap(\.intValue)
+        info.transports = (map[9]?.arrayValue ?? []).compactMap(\.stringValue).filter(Self.knownTransports.contains)
         return info
     }
 
@@ -221,6 +226,17 @@ public struct WebAuthnClient {
         guard let userID = (user["id"] as? String).flatMap(unb64u), let challenge = options["challenge"] as? String else {
             throw ClientOutcome.failed(name: "TypeError", message: "The site's request is incomplete.")
         }
+        // WebAuthn's limit, which browsers apply: a user handle of 1 to 64 bytes.
+        guard (1...64).contains(userID.count) else {
+            throw ClientOutcome.failed(name: "TypeError", message: "The site's account ID is not between 1 and 64 bytes.")
+        }
+        // The helper doesn't set a key's protection level on the card. A site
+        // that insists on one gets the browser, which may have a key that can.
+        let extensions = options["extensions"] as? [String: Any] ?? [:]
+        if extensions["enforceCredentialProtectionPolicy"] as? Bool == true,
+           let policy = extensions["credentialProtectionPolicy"] as? String, policy != "userVerificationOptional" {
+            throw ClientOutcome.fallback("the site requires a key protection level this helper does not set")
+        }
         let clientData = try clientData(type: "webauthn.create", challenge: challenge)
         let hash = Data(SHA256.hash(data: clientData))
         let info = try await info()
@@ -295,7 +311,8 @@ public struct WebAuthnClient {
         return [
             "id": b64u(credentialID), "rawId": b64u(credentialID), "type": "public-key",
             "authenticatorAttachment": "cross-platform",
-            "response": ["clientDataJSON": b64u(clientData), "attestationObject": b64u(attestation), "transports": ["nfc"]],
+            "response": ["clientDataJSON": b64u(clientData), "attestationObject": b64u(attestation),
+                         "transports": info.transports.isEmpty ? ["nfc"] : info.transports],
             "clientExtensionResults": [String: Any](),
             "extra": extra,
         ]

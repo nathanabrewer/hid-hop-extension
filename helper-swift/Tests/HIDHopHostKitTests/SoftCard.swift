@@ -20,6 +20,8 @@ final class SoftCard: CardTransport, CardSource {
     /// signs an attestation of its own ("packed") or answers "none".
     var aaguid = Data(count: 16)
     var packedAttestation = false
+    /// What the card says about how it can be reached (getInfo 0x09), if anything.
+    var transports: [String]? = nil
     private(set) var commands: [UInt8] = []
     private(set) var lastPinProtocol: Int?
 
@@ -78,11 +80,13 @@ final class SoftCard: CardTransport, CardSource {
             var all = options
             all["clientPin"] = pin != nil
             if permissionTokens { all["pinUvAuthToken"] = true }
-            return ok(.mapOf([
-                .int(1): .array([.text("FIDO_2_0"), .text("FIDO_2_1")]), .int(3): .bytes(Data(count: 16)),
-                .int(4): .map(all.map { CBORPair(.text($0.key), .bool($0.value)) }),
-                .int(6): .array(pinProtocols.map { .int($0) }),
-            ]))
+            var described: [CBORPair] = []
+            if let transports { described.append(CBORPair(.int(9), .array(transports.map { .text($0) }))) }
+            return ok(.map([
+                CBORPair(.int(1), .array([.text("FIDO_2_0"), .text("FIDO_2_1")])), CBORPair(.int(3), .bytes(Data(count: 16))),
+                CBORPair(.int(4), .map(all.map { CBORPair(.text($0.key), .bool($0.value)) })),
+                CBORPair(.int(6), .array(pinProtocols.map { .int($0) })),
+            ] + described))
         case 0x06: return clientPIN(request)
         case 0x01: return makeCredential(request)
         case 0x02: return getAssertion(request)

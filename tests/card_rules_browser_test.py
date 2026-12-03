@@ -19,7 +19,8 @@ served on http://*.localhost:18790. Checks:
   7. a relying party other than the page's host is named in the window;
   8. closing the tab that asked closes its window;
   9. when the card asks for its PIN, the window says how many tries are left,
-     and a card whose PIN is blocked gets no PIN field.
+     and a card whose PIN is blocked gets no PIN field;
+ 10. a site that asks for the card's attestation is named as asking.
 
     python -m venv /tmp/pw && /tmp/pw/bin/pip install playwright && /tmp/pw/bin/playwright install chromium
     /tmp/pw/bin/python tests/card_rules_browser_test.py "$PWD"
@@ -231,6 +232,25 @@ with sync_playwright() as p:
         check(f"9 {name}: the window says it", want_text in text, text)
         check(f"9 {name}: PIN field {'shown' if want_field else 'not shown'}", shown == want_field)
         w.click("#cancel"); settle(pq); pq.close()
+
+    # 10. Attestation asked for.
+    pa = ctx.new_page(); pa.goto(f"http://app.localhost:{PORT}/"); pa.bring_to_front()
+    pa.evaluate("started({ extra: { attestation: 'direct' } })")
+    w = wait_confirm()
+    if w:
+        w.wait_for_load_state(); pause(0.3)
+        check("10 the window says the site asks which card model", "which model of card" in w.inner_text("#note"), w.inner_text("#note"))
+        w.click("#cancel"); settle(pa)
+    else:
+        check("10 the window opens", False)
+    pa.goto(f"http://app.localhost:{PORT}/"); pa.bring_to_front()
+    pa.evaluate("started()")
+    w = wait_confirm()
+    if w:
+        w.wait_for_load_state(); pause(0.3)
+        check("10 no note when the site does not ask", w.evaluate("document.getElementById('note').hidden"))
+        w.click("#cancel"); settle(pa)
+    pa.close()
 
     ctx.close()
 server.shutdown()

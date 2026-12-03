@@ -16,6 +16,10 @@ final class SoftCard: CardTransport, CardSource {
     var permissionTokens = true
     var present = true
     var retries = 8
+    /// The model identifier the card puts in a new key's data, and whether it
+    /// signs an attestation of its own ("packed") or answers "none".
+    var aaguid = Data(count: 16)
+    var packedAttestation = false
     private(set) var commands: [UInt8] = []
     private(set) var lastPinProtocol: Int?
 
@@ -126,7 +130,7 @@ final class SoftCard: CardTransport, CardSource {
         d.append(0x01 | (verified ? 0x04 : 0) | (attested != nil ? 0x40 : 0))
         d.append(contentsOf: withUnsafeBytes(of: counter.bigEndian) { Data($0) })
         if let attested {
-            d.append(Data(count: 16))
+            d.append(aaguid)
             d.append(contentsOf: [UInt8(attested.id.count >> 8), UInt8(attested.id.count & 0xff)])
             d.append(attested.id)
             let point = attested.key.x963Representation
@@ -148,8 +152,10 @@ final class SoftCard: CardTransport, CardSource {
         let key = P256.Signing.PrivateKey()
         let id = Data((0..<48).map { _ in UInt8.random(in: .min ... .max) })
         keys[id] = (key, rpID, userID)
-        return ok(.mapOf([.int(1): .text("none"), .int(2): .bytes(authData(rpID: rpID, verified: proof == true, attested: (id, key.publicKey))),
-                          .int(3): .map([])]))
+        let statement: CBOR = packedAttestation ? .mapOf([.text("alg"): .int(-7), .text("sig"): .bytes(Data(repeating: 1, count: 70))]) : .map([])
+        return ok(.mapOf([.int(1): .text(packedAttestation ? "packed" : "none"),
+                          .int(2): .bytes(authData(rpID: rpID, verified: proof == true, attested: (id, key.publicKey))),
+                          .int(3): statement]))
     }
 
     private func getAssertion(_ request: CBOR?) -> Data {

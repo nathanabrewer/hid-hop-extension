@@ -41,10 +41,13 @@ async function start() {
   $('title').textContent = r.op === 'create' ? 'Save a passkey on your card?' : 'Sign in with your card?';
   $('site').textContent = url.host;
   if (r.rpId && r.rpId !== url.hostname) { $('rp').textContent = `The card signs for ${r.rpId}.`; $('rp').hidden = false; }
-  if (r.builtInAsked) {
-    $('note').textContent = 'This site asked for a passkey built into this device. You allowed security keys here, but the site may refuse the card.';
-    $('note').hidden = false;
+  const notes = [];
+  if (r.builtInAsked) notes.push('This site asked for a passkey built into this device. You allowed security keys here, but the site may refuse the card.');
+  // The helper passes the card's attestation on only when the site asks for it.
+  if (r.op === 'create' && ['direct', 'indirect'].includes(r.publicKey && r.publicKey.attestation)) {
+    notes.push('This site also asks which model of card you use. If you choose Use card, it is told.');
   }
+  if (notes.length) { $('note').textContent = notes.join(' '); $('note').hidden = false; }
   $('card').textContent = r.card ? 'Card on the reader.' : 'Place your card on the reader.';
   showCard();
   poll = setInterval(showCard, 1500);

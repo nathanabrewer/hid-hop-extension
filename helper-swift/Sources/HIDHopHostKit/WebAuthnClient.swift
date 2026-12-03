@@ -268,15 +268,23 @@ public struct WebAuthnClient {
         guard flags & 0x40 != 0, authData.count >= 55 + idLength else { throw CardError.malformed("no key id in the reply") }
         let credentialID = Data(authData[(authData.startIndex + 55)..<(authData.startIndex + 55 + idLength)])
 
-        let attestation = CBOR.mapOf([
-            .text("fmt"): .text(reply[1]?.stringValue ?? "none"),
-            .text("attStmt"): reply[3] ?? .map([]),
-            .text("authData"): .bytes(authData),
-        ]).encoded()
+        // The card's attestation says which model it is, and on some cards
+        // carries a value that is the same at every site. A site learns it
+        // only when it asks ("direct" or "indirect", which the confirmation
+        // window tells the person before they choose). Otherwise the answer
+        // is "none" with the model's identifier zeroed, as browsers make it.
+        // Nothing the site checks is lost: the key and the flags are the card's.
+        let attested = ["direct", "indirect"].contains(options["attestation"] as? String ?? "none")
+        var shared = Data(authData)
+        if !attested { shared.replaceSubrange(37..<53, with: Data(count: 16)) }
+        let attestation = (attested
+            ? CBOR.mapOf([.text("fmt"): .text(reply[1]?.stringValue ?? "none"), .text("attStmt"): reply[3] ?? .map([]),
+                          .text("authData"): .bytes(shared)])
+            : CBOR.mapOf([.text("fmt"): .text("none"), .text("attStmt"): .map([]), .text("authData"): .bytes(shared)])).encoded()
 
         // What getPublicKey() and its neighbours return on the page, which it
         // could not work out from the JSON without reading CBOR.
-        var extra: [String: Any] = ["publicKey": NSNull(), "publicKeyAlgorithm": NSNull(), "authenticatorData": b64u(authData)]
+        var extra: [String: Any] = ["publicKey": NSNull(), "publicKeyAlgorithm": NSNull(), "authenticatorData": b64u(shared)]
         if let (key, _) = try? CBOR.decodeFirst(Data(authData.dropFirst(55 + idLength))) {
             if let alg = key[3]?.intValue { extra["publicKeyAlgorithm"] = alg }
             if key[1]?.intValue == 2, key[-1]?.intValue == 1, let x = key[-2]?.dataValue, let y = key[-3]?.dataValue,

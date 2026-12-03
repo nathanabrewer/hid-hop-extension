@@ -247,6 +247,41 @@ final class HostTests: XCTestCase {
         try verify(made, signed, challenge: Data(repeating: 9, count: 32), expectVerified: false)
     }
 
+    func attestationObject(_ made: [String: Any], file: StaticString = #filePath, line: UInt = #line) throws -> CBOR {
+        let response = try XCTUnwrap(made["response"] as? [String: Any], "\(made)", file: file, line: line)
+        let raw = try XCTUnwrap((response["attestationObject"] as? String).flatMap(unb64u), file: file, line: line)
+        return try CBOR.decode(raw)
+    }
+
+    /// A site that does not ask which card made the key learns only that a
+    /// key was made: "none", and the model identifier zeroed. One that asks
+    /// gets the card's own attestation.
+    func testASiteThatDoesNotAskLearnsNothingOfTheCardsModel() async throws {
+        let card = SoftCard()
+        card.aaguid = Data(repeating: 0xAB, count: 16)
+        card.packedAttestation = true
+        for asked in [nil, "none", "enterprise", "unknown"] as [String?] {
+            var options = createOptions()
+            if let asked { options["attestation"] = asked }
+            let made = await ask(card, "create", options)
+            let object = try attestationObject(made)
+            XCTAssertEqual(object["fmt"]?.stringValue, "none", "\(asked ?? "absent")")
+            XCTAssertEqual(object["attStmt"], .map([]))
+            let authData = try XCTUnwrap(object["authData"]?.dataValue)
+            XCTAssertEqual(Data(authData[37..<53]), Data(count: 16), "model identifier zeroed")
+            XCTAssertEqual((made["extra"] as? [String: Any])?["authenticatorData"] as? String, b64u(authData),
+                           "getAuthenticatorData() matches the attestation object")
+        }
+        for asked in ["direct", "indirect"] {
+            var options = createOptions()
+            options["attestation"] = asked
+            let made = await ask(card, "create", options)
+            let object = try attestationObject(made)
+            XCTAssertEqual(object["fmt"]?.stringValue, "packed", asked)
+            XCTAssertEqual(object["authData"]?.dataValue.map { Data($0[37..<53]) }, Data(repeating: 0xAB, count: 16))
+        }
+    }
+
     func testNoCardAndStatus() async {
         let card = SoftCard()
         card.present = false

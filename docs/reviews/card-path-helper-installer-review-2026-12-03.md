@@ -79,6 +79,11 @@ notes and product text for a tap-only, no-PIN card must say that any program run
 can use a card left on the reader and that the window protects against web pages only. Remaining
 work, in order: F5, F8, F15, the Python helper's origin log.
 
+Later the same day: the helper's Swift tests were seen passing on the helper sources at `789913e`
+(19 tests, no failures, including the nested-registry, IP-address and exact-name RP ID tests; `789913e`
+differs from the tested commit only in the README), which meets the F1 condition. The F3 sentence is in
+the install page and the release text. The F2 desktop check is still owed before release.
+
 ## Findings
 
 | Id | Severity | Finding | Basis |

@@ -16,7 +16,7 @@ public protocol CardSource {
 ///     {"op": "status"}                       -> {"reader": name | null, "card": bool}
 ///     {"op": "create" | "get", "origin": ..., "publicKey": {...}, "pin": optional}
 ///         -> a WebAuthn JSON response, or {"fallback": true, "why"},
-///            or {"need": "pin", "wrong": bool}, or {"error", "name", "hint"}
+///            or {"need": "pin", "wrong": bool, "retries": n}, or {"error", "name", "hint"}
 ///     {"op": "version"}                      -> {"version": "..."}
 ///
 /// The origin is the one Chrome reported for the calling frame. The
@@ -76,7 +76,10 @@ public struct Host {
                 if let result { return result }
             } catch let outcome as ClientOutcome {
                 switch outcome {
-                case .needPin(let wrong): return ["need": "pin", "wrong": wrong]
+                case .needPin(let wrong, let retries):
+                    var out: [String: Any] = ["need": "pin", "wrong": wrong]
+                    if let retries { out["retries"] = retries }
+                    return out
                 case .fallback(let why): return ["fallback": true, "why": why]
                 case .failed(let name, let message, let hint):
                     var out = Self.error(name, message)

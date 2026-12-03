@@ -96,6 +96,7 @@ final class SoftCard: CardTransport, CardSource {
         guard let version = request?[1]?.intValue, pinProtocols.contains(version), let sub = request?[2]?.intValue else { return Data([0x02]) }
         lastPinProtocol = version
         switch sub {
+        case 1: return ok(.mapOf([.int(3): .int(retries)]))
         case 2: return ok(.mapOf([.int(1): AgreementKey.cose(agreement.publicKey)]))
         case 5, 9:
             if sub == 9, !permissionTokens { return Data([0x02]) }

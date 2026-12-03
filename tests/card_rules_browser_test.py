@@ -17,7 +17,9 @@ served on http://*.localhost:18790. Checks:
   6. a "platform only" request gets the browser's flow; with security keys
      allowed on the site, it gets the window with a note saying so;
   7. a relying party other than the page's host is named in the window;
-  8. closing the tab that asked closes its window.
+  8. closing the tab that asked closes its window;
+  9. when the card asks for its PIN, the window says how many tries are left,
+     and a card whose PIN is blocked gets no PIN field.
 
     python -m venv /tmp/pw && /tmp/pw/bin/pip install playwright && /tmp/pw/bin/playwright install chromium
     /tmp/pw/bin/python tests/card_rules_browser_test.py "$PWD"
@@ -44,8 +46,11 @@ while True:
     msg = json.loads(sys.stdin.buffer.read(struct.unpack("=I", head)[0]))
     log.write(json.dumps(msg) + "\\n"); log.flush()
     op = msg.get("op")
-    reply = {{"reader": "Test reader", "card": True}} if op == "status" else \\
-            {{"error": "stand-in helper: card state text", "name": "NotAllowedError"}}
+    rp = ((msg.get("publicKey") or {{}}).get("rp") or {{}}).get("name")
+    if op == "status": reply = {{"reader": "Test reader", "card": True}}
+    elif rp == "pin-2": reply = {{"need": "pin", "wrong": False, "retries": 2}}
+    elif rp == "pin-0": reply = {{"need": "pin", "wrong": False, "retries": 0}}
+    else: reply = {{"error": "stand-in helper: card state text", "name": "NotAllowedError"}}
     body = json.dumps(reply).encode()
     sys.stdout.buffer.write(struct.pack("=I", len(body)) + body); sys.stdout.buffer.flush()
 ''')
@@ -66,7 +71,7 @@ window.replies = [];
 addEventListener('message', e => { if (e.data && e.data.__cryptnox === 'res') replies.push(e.data.result); });
 const rnd = n => crypto.getRandomValues(new Uint8Array(n));
 window.mk = (o = {}) => navigator.credentials.create({ publicKey: Object.assign({
-    rp: Object.assign({ name: 'Test' }, o.rpId ? { id: o.rpId } : {}),
+    rp: Object.assign({ name: o.rpName || 'Test' }, o.rpId ? { id: o.rpId } : {}),
     user: { id: rnd(16), name: 'test-user', displayName: 'Test User' }, challenge: rnd(32),
     pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 2000 }, o.extra || {}) })
   .then(() => 'created', e => 'failed ' + e.name + ': ' + e.message);
@@ -205,6 +210,27 @@ with sync_playwright() as p:
         check("8 closing the tab closes its window", not confirm())
     else:
         check("7 the window opens for a page under its relying party", False)
+
+    # 9. The PIN's tries left.
+    def use_after_arming(w):
+        w.wait_for_load_state()
+        for _ in range(30):
+            if not w.evaluate("document.getElementById('use').disabled"): break
+            pause(0.1)
+        w.click("#use"); pause(0.8)
+    for name, want_field, want_text in (("pin-2", True, "2 tries left before the card blocks its PIN"),
+                                        ("pin-0", False, "blocked its PIN")):
+        pq = ctx.new_page(); pq.goto(f"http://app.localhost:{PORT}/"); pq.bring_to_front()
+        pq.evaluate(f"started({{ rpName: '{name}' }})")
+        w = wait_confirm()
+        if not w:
+            check(f"9 {name}: the window opens", False); pq.close(); continue
+        use_after_arming(w)
+        text = w.inner_text("#status")
+        shown = w.evaluate("!document.getElementById('pinRow').hidden")
+        check(f"9 {name}: the window says it", want_text in text, text)
+        check(f"9 {name}: PIN field {'shown' if want_field else 'not shown'}", shown == want_field)
+        w.click("#cancel"); settle(pq); pq.close()
 
     ctx.close()
 server.shutdown()

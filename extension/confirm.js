@@ -51,6 +51,15 @@ async function start() {
   arm();
 }
 
+// How many wrong PINs the card still allows, as the card itself reported.
+// After that many the card's PIN is blocked, so say it plainly when few are left.
+function triesLeft(n) {
+  if (!Number.isInteger(n) || n < 0) return '';
+  if (n === 1) return ' One try left: one more wrong PIN blocks the card\'s PIN.';
+  if (n <= 3) return ` ${n} tries left before the card blocks its PIN.`;
+  return ` ${n} tries left.`;
+}
+
 async function useCard() {
   if (busy || !req || $('use').disabled) return;
   busy = true; clearInterval(poll);
@@ -66,10 +75,13 @@ async function useCard() {
   }
   const pin = $('pin').value || undefined;
   $('pin').value = '';
-  const r = await native({ op: req.op, origin: req.origin, publicKey: req.publicKey, pin });
+  let r = await native({ op: req.op, origin: req.origin, publicKey: req.publicKey, pin });
+  if (r && r.need === 'pin' && r.retries === 0) {
+    r = { error: 'The card has blocked its PIN: it has to be reset before it can be used with a PIN.', name: 'NotAllowedError' };
+  }
   if (r && r.need === 'pin') {
     $('pinRow').hidden = false; $('pin').focus();
-    $('status').textContent = r.wrong ? 'That PIN was not right. Try again.' : 'The card asks for its PIN.';
+    $('status').textContent = (r.wrong ? 'That PIN was not right.' : 'The card asks for its PIN.') + triesLeft(r.retries);
     busy = false;
     for (const b of document.querySelectorAll('button')) b.disabled = false;
     return;

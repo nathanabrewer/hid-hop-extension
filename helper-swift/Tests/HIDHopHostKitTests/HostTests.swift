@@ -185,6 +185,7 @@ final class HostTests: XCTestCase {
             let first = await ask(card, "create", createOptions(uv: "required"))
             XCTAssertEqual(first["need"] as? String, "pin")
             XCTAssertEqual(first["wrong"] as? Bool, false)
+            XCTAssertEqual(first["retries"] as? Int, 8, "the tries left, before any PIN is typed")
             let made = await ask(card, "create", createOptions(uv: "required"), pin: "2468")
             let id = try XCTUnwrap(made["id"] as? String, "\(made)")
             XCTAssertEqual(card.lastPinProtocol, protocols[0], "protocol two when offered, else one")
@@ -194,6 +195,7 @@ final class HostTests: XCTestCase {
             let wrong = await ask(card, "get", getOptions([id], uv: "required"), pin: "0000")
             XCTAssertEqual(wrong["need"] as? String, "pin")
             XCTAssertEqual(wrong["wrong"] as? Bool, true)
+            XCTAssertEqual(wrong["retries"] as? Int, 7)
             let signed = await ask(card, "get", getOptions([id], uv: "required"), pin: "2468")
             try verify(made, signed, challenge: Data(repeating: 9, count: 32), expectVerified: true)
         }

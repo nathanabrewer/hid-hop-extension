@@ -15,8 +15,9 @@ func unb64u(_ text: String) -> Data? {
 
 /// How a request ends when it does not end in a credential.
 public enum ClientOutcome: Error, Equatable {
-    /// The card wants its PIN. `wrong` when one was given and the card refused it.
-    case needPin(wrong: Bool)
+    /// The card wants its PIN. `wrong` when one was given and the card
+    /// refused it; `retries`, the tries the card has left, when it says.
+    case needPin(wrong: Bool, retries: Int? = nil)
     /// Let the browser's own sign-in take over (Touch ID, a USB key).
     case fallback(String)
     /// The site gets a DOMException of this name.
@@ -198,7 +199,19 @@ public struct WebAuthnClient {
     // MARK: Create
 
     public func create(_ options: [String: Any]) async throws -> [String: Any] {
-        do { return try await makeCredential(options) } catch { throw explain(error, creating: true) }
+        do { return try await makeCredential(options) } catch { throw await withRetries(explain(error, creating: true)) }
+    }
+
+    /// A request for the PIN says how many tries the card has left, asked
+    /// while the card is still held, so the person sees it before typing.
+    private func withRetries(_ error: Error) async -> Error {
+        guard case ClientOutcome.needPin(let wrong, nil) = error else { return error }
+        for version in [2, 1] {
+            if let left = (try? await card.call(0x06, .mapOf([.int(1): .int(version), .int(2): .int(1)])))?[3]?.intValue {
+                return ClientOutcome.needPin(wrong: wrong, retries: left)
+            }
+        }
+        return error
     }
 
     private func makeCredential(_ options: [String: Any]) async throws -> [String: Any] {
@@ -283,7 +296,7 @@ public struct WebAuthnClient {
     // MARK: Get
 
     public func get(_ options: [String: Any]) async throws -> [String: Any] {
-        do { return try await getAssertion(options) } catch { throw explain(error, creating: false) }
+        do { return try await getAssertion(options) } catch { throw await withRetries(explain(error, creating: false)) }
     }
 
     private func getAssertion(_ options: [String: Any]) async throws -> [String: Any] {

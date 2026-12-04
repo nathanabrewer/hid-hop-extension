@@ -1,13 +1,15 @@
 """Checks the web test page (tools/card-on-phone) in Chromium with a virtual NFC
 security key that has no PIN: register, sign in, and the page's own
 verification of the signature. A real card on a real phone is the same page
-with the browser's own NFC prompt in between.
+with the browser's own NFC prompt in between. Every page is guarded
+(tests/webauthn_guard.py): no request reaches a real key.
 
     /tmp/hidhop-pw/bin/python tests/card_on_phone_test.py "$PWD"
 """
 import functools, http.server, socketserver, sys, threading
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from webauthn_guard import guard, self_check   # no test request may reach a real security key
 
 ROOT = Path(sys.argv[1]); PORT = 18797
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(ROOT / "tools/card-on-phone"))
@@ -26,11 +28,9 @@ def check(name, ok, detail=""):
 
 with sync_playwright() as p:
     b = p.chromium.launch(channel="chromium", headless=True)
-    pg = b.new_page(viewport={"width": 390, "height": 760})
-    cdp = pg.context.new_cdp_session(pg)
-    cdp.send("WebAuthn.enable")
-    cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {"protocol": "ctap2", "transport": "nfc", "hasResidentKey": False,
-             "hasUserVerification": False, "isUserVerified": False, "automaticPresenceSimulation": True}})
+    ctx = b.new_context(viewport={"width": 390, "height": 760})
+    self_check(ctx, None, f"http://localhost:{PORT}/")
+    pg = guard(ctx, ctx.new_page(), transport="nfc", hasResidentKey=False, hasUserVerification=False, isUserVerified=False)
     pg.goto(f"http://localhost:{PORT}/")
     check("sign-in is not offered before a card is registered", pg.is_disabled("#signin"))
     pg.click("#register"); pg.wait_for_function("document.getElementById('verdict').textContent !== ''", timeout=10000)

@@ -10,21 +10,24 @@ DevTools session stays attached for as long as the page is open, because
 detaching it gives the page back the real keys.
 
 guard() raises if the virtual authenticator can't be set up, before the page
-is used. self_check() then sends one request back to the browser on purpose
-and checks that the virtual authenticator answered it.
+is used. self_check() then sends one request to the browser's own WebAuthn on
+purpose and checks that the virtual authenticator answered it. Every browser
+test calls both before its first request.
 """
 
 _sessions = []   # kept for the life of the test: a detached session restores the real keys
 
 
-def guard(ctx, page, ui=False):
+def guard(ctx, page, ui=False, **options):
     """ui=True shows the browser's own sign-in sheet, still with only the
-    virtual authenticator behind it (for a person to see it in a desktop check)."""
+    virtual authenticator behind it (for a person to see it in a desktop check).
+    options change the virtual authenticator's own (DevTools names), e.g.
+    transport="nfc", hasUserVerification=False for a contactless card without a PIN."""
     cdp = ctx.new_cdp_session(page)
     cdp.send("WebAuthn.enable", {"enableUI": ui})
     made = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
         "protocol": "ctap2", "transport": "usb", "hasResidentKey": True, "hasUserVerification": True,
-        "isUserVerified": True, "automaticPresenceSimulation": True}})
+        "isUserVerified": True, "automaticPresenceSimulation": True, **options}})
     _sessions.append((page, cdp, made["authenticatorId"]))
     return page
 
@@ -45,12 +48,14 @@ def guarded(page):
 
 
 def self_check(ctx, sw, url):
-    """With the extension switched off, a request from a guarded page goes to
-    the browser's own WebAuthn; the virtual authenticator must be the one that
-    makes the key. Raises otherwise, and the test stops."""
+    """A request from a guarded page goes to the browser's own WebAuthn (with
+    the extension switched off; sw=None for a browser without the extension);
+    the virtual authenticator must be the one that makes the key. Raises
+    otherwise, and the test stops."""
     page = new_page(ctx)
     page.goto(url)
-    sw.evaluate("chrome.storage.local.set({ enabled: false })")
+    if sw:
+        sw.evaluate("chrome.storage.local.set({ enabled: false })")
     try:
         got = page.evaluate("""navigator.credentials.create({ publicKey: {
             rp: { name: 'guard check' }, user: { id: new Uint8Array(16).fill(1), name: 'guard', displayName: 'Guard' },
@@ -59,7 +64,8 @@ def self_check(ctx, sw, url):
         cdp, authenticator = next((c, a) for p, c, a in _sessions if p is page)
         made = cdp.send("WebAuthn.getCredentials", {"authenticatorId": authenticator})["credentials"]
     finally:
-        sw.evaluate("chrome.storage.local.set({ enabled: true })")
+        if sw:
+            sw.evaluate("chrome.storage.local.set({ enabled: true })")
         page.close()
     if got != "created" or len(made) != 1:
         raise SystemExit(f"webauthn_guard: the virtual authenticator did not answer ({got}, {len(made)} keys); stopping")

@@ -11,11 +11,14 @@ browser. Checks:
   3. sign-in with the credential marked transport "internal" and hint
      "client-device": fails with the switch off, succeeds with it on.
 
-    /tmp/pw/bin/python tests/allowkeys_browser_test.py "$PWD"
+Every page is guarded (tests/webauthn_guard.py): no request reaches a real key.
+
+    /tmp/hidhop-pw/bin/python tests/allowkeys_browser_test.py "$PWD"
 """
 import http.server, socketserver, sys, tempfile, threading
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from webauthn_guard import guard, new_page, self_check   # no test request may reach a real security key
 
 ROOT = Path(sys.argv[1]); EXT = ROOT / "extension"
 PAGE = b"""<!doctype html><title>bank-like passkey test</title><body><script>
@@ -56,11 +59,10 @@ with sync_playwright() as p:
     ctx = p.chromium.launch_persistent_context(tempfile.mkdtemp(prefix="ak-"), channel="chromium", headless=True,
         args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
     sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
-    pg = ctx.new_page(); logs = []; pg.on("console", lambda m: logs.append(m.text))
+    for page in ctx.pages: guard(ctx, page)
+    self_check(ctx, sw, "http://localhost:18783/")
+    pg = new_page(ctx); logs = []; pg.on("console", lambda m: logs.append(m.text))
     pg.goto("http://localhost:18783/")
-    cdp = ctx.new_cdp_session(pg); cdp.send("WebAuthn.enable")
-    cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {"protocol": "ctap2", "transport": "usb",
-        "hasResidentKey": True, "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True}})
     setsites = lambda sites: sw.evaluate(f"() => chrome.storage.local.set({{ keySites: {sites!r} }})")
 
     setsites([]);            check("setup, switch off", pg.evaluate("setup()"), "failed")

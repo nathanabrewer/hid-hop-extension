@@ -2,14 +2,17 @@
 one extension's WebAuthn hook (see docs/password-manager-compat.md). Runs
 them with our inject.js in both load orders in headless Chromium (a CDP
 virtual authenticator plays the browser; card_stub.js makes the card say
-"use another method") and prints the call chain per scenario.
+"use another method") and prints the call chain per scenario. Every page is
+guarded (tests/webauthn_guard.py): no request reaches a real key.
 
-    /tmp/pw/bin/python tests/pm_compat/harness.py extension/inject.js
+    /tmp/hidhop-pw/bin/python tests/pm_compat/harness.py extension/inject.js
 """
 import json, sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE.parent))
+from webauthn_guard import guard, self_check   # no test request may reach a real security key
 INJECT = Path(sys.argv[1]).read_text()
 SN = {p.stem: p.read_text() for p in (HERE / 'snippets').glob('*.js')}
 CARD = (HERE / 'card_stub.js').read_text()
@@ -38,11 +41,8 @@ def run(order, how='method'):
         b = p.chromium.launch(headless=True)
         ctx = b.new_context()
         ctx.route('https://pm.test/**', lambda r: r.fulfill(status=200, content_type='text/html', body=HTML))
-        pg = ctx.new_page()
-        cdp = ctx.new_cdp_session(pg)
-        cdp.send('WebAuthn.enable')
-        cdp.send('WebAuthn.addVirtualAuthenticator', {'options': {'protocol': 'ctap2', 'transport': 'internal', 'hasResidentKey': True,
-            'hasUserVerification': True, 'isUserVerified': True, 'automaticPresenceSimulation': True}})
+        self_check(ctx, None, 'https://pm.test/')
+        pg = guard(ctx, ctx.new_page(), transport='internal')
         pg.add_init_script(CARD)
         for name in order:
             pg.add_init_script(INJECT if name == 'US' else SN[name])

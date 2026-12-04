@@ -1,18 +1,18 @@
 """Console in browser mode ("tap to get a session"): a CDP virtual NFC
-authenticator plays the card. Start the console first:
+authenticator plays the card, and every page is guarded (tests/webauthn_guard.py):
+no request reaches a real key. Start the console first:
     CONSOLE_PORT=18766 .venv/bin/python tools/signing-console/server.py
-    /tmp/pw/bin/python tests/console_browser_mode_test.py
+    /tmp/hidhop-pw/bin/python tests/console_browser_mode_test.py
 """
 import time
 from playwright.sync_api import sync_playwright
+from webauthn_guard import guard, self_check   # no test request may reach a real security key
 with sync_playwright() as p:
     b = p.chromium.launch()
-    pg = b.new_page(viewport={"width": 1280, "height": 1300})
+    ctx = b.new_context(viewport={"width": 1280, "height": 1300})
+    self_check(ctx, None, "http://localhost:18766/")
+    pg = guard(ctx, ctx.new_page(), transport="nfc", hasUserVerification=False, isUserVerified=False)
     errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
-    cdp = pg.context.new_cdp_session(pg)
-    cdp.send("WebAuthn.enable")
-    cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {"protocol": "ctap2", "transport": "nfc",
-        "hasResidentKey": True, "hasUserVerification": False, "automaticPresenceSimulation": True}})
     pg.goto("http://localhost:18766/?mode=browser")
     time.sleep(0.5)
     print("mode:", pg.input_value("#mode"), "| helper box hidden:", pg.is_hidden("#helperKv"), "| tap note visible:", pg.is_visible("#browserNote"))

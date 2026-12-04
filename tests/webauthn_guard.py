@@ -17,9 +17,11 @@ and checks that the virtual authenticator answered it.
 _sessions = []   # kept for the life of the test: a detached session restores the real keys
 
 
-def guard(ctx, page):
+def guard(ctx, page, ui=False):
+    """ui=True shows the browser's own sign-in sheet, still with only the
+    virtual authenticator behind it (for a person to see it in a desktop check)."""
     cdp = ctx.new_cdp_session(page)
-    cdp.send("WebAuthn.enable", {"enableUI": False})
+    cdp.send("WebAuthn.enable", {"enableUI": ui})
     made = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
         "protocol": "ctap2", "transport": "usb", "hasResidentKey": True, "hasUserVerification": True,
         "isUserVerified": True, "automaticPresenceSimulation": True}})
@@ -29,6 +31,13 @@ def guard(ctx, page):
 
 def new_page(ctx):
     return guard(ctx, ctx.new_page())
+
+
+def presence(page, on):
+    """Whether the page's virtual authenticator answers at once (True) or
+    waits, leaving the browser's sheet up until the person cancels it."""
+    cdp, authenticator = next((c, a) for p, c, a in _sessions if p is page)
+    cdp.send("WebAuthn.setAutomaticPresenceSimulation", {"authenticatorId": authenticator, "enabled": on})
 
 
 def guarded(page):

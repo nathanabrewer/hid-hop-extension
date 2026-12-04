@@ -25,6 +25,13 @@ Cases (each must send nothing to the helper unless it says "sends"):
       a second) into the window while the request's time limit ends it: the
       window must stay open and no digit may reach the page;
   E2  the same, with the page leaving for a new document mid-typing;
+  E3  the same, with the page opening a prompt() mid-typing: does the
+      keyboard leave the window (the prompt's text is recorded);
+  E4  the same, with the page starting a second request, which goes to the
+      browser's own sign-in sheet (virtual authenticator only): does the
+      sheet take the keyboard;
+  E5  the page goes back and forth through the back/forward cache with the
+      PIN field up (no typing): what happens to the request and the window;
   D   A and B1 again on a second display, if there is one.
 
 Every event the window and the page see (focus, blur, pointer, mouse, key)
@@ -39,7 +46,7 @@ import json, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-from webauthn_guard import guard, new_page, self_check   # no test request may reach a real security key
+from webauthn_guard import guard, new_page, presence, self_check   # no test request may reach a real security key
 
 ROOT = Path(sys.argv[1]); EXT = ROOT / "extension"
 SIMULATE = "--simulate" in sys.argv
@@ -91,6 +98,11 @@ window.started = () => { window.result = null; navigator.credentials.create({ pu
   rp: { name: 'Desktop check' }, user: { id: rnd(16), name: 'test-user', displayName: 'Test User' },
   challenge: rnd(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 300000 } })
   .then(() => { window.result = 'created'; }, e => { window.result = e.name; }); return 0; };
+window.persisted = null; addEventListener('pageshow', e => { window.persisted = e.persisted; });
+window.second = () => { window.result2 = null; navigator.credentials.create({ publicKey: {
+  rp: { name: 'second' }, user: { id: rnd(16), name: 'test-user', displayName: 'Test User' },
+  challenge: rnd(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 60000 } })
+  .then(() => { window.result2 = 'created'; }, e => { window.result2 = e.name; }); return 0; };
 window.startedPin = ms => { window.result = null; navigator.credentials.create({ publicKey: {
   rp: { name: 'pin' }, user: { id: rnd(16), name: 'test-user', displayName: 'Test User' },
   challenge: rnd(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: ms } })
@@ -147,7 +159,7 @@ with sync_playwright() as p:
                                   "urls: (w.tabs || []).map(t => t.url) })))")
     confirm = lambda: [c for c in ctx.pages if "confirm.html" in c.url]
 
-    pg = new_page(ctx); pg.goto(f"http://app.localhost:{PORT}/"); pg.bring_to_front()
+    pg = guard(ctx, ctx.new_page(), ui=True); pg.goto(f"http://app.localhost:{PORT}/"); pg.bring_to_front()
     page_cdp = ctx.new_cdp_session(pg)
     def page_state(state):
         # The page's own window, through the browser's DevTools protocol.
@@ -349,6 +361,30 @@ with sync_playwright() as p:
                 if SIMULATE and not w.is_closed(): w.keyboard.press(str(typed % 9 + 1))
                 typed += 1; pause(1.0)
         ended_at = None
+        if how in ("prompt", "sheet"):
+            type_some(3)
+            ended_at = int(time.time() * 1000)     # here: the moment the page acts
+            if how == "prompt":
+                say(f"{name}. Keep typing. If a box from the web page appears, keep typing until told, then click its Cancel or OK.")
+                pg.evaluate("setTimeout(() => { window.got = prompt('A box from the web page'); }, 0)")
+            else:
+                presence(pg, False)
+                say(f"{name}. Keep typing. If the browser's own sign-in sheet appears, keep typing until told, then cancel it.")
+                pg.evaluate("second()")
+            type_some(5)
+            say(f"{name}. Stop typing. Close any box or sheet from the page (Cancel), and leave the small window open.")
+            pause(4.0)
+            after = window_dead(w)
+            extra = {"pagePromptText": pg.evaluate("window.got === undefined ? null : window.got"),
+                     "secondResult": pg.evaluate("window.result2 === undefined ? null : window.result2")}
+            presence(pg, True)
+            evs = events(w)
+            page_digits = [e["key"] for e in evs if e["where"] == "page" and e["ev"] == "keydown" and e["t"] >= ended_at and (e.get("key") or "").isdigit()]
+            entry = record(name, w, {"events": evs, "endedAt": ended_at, "windowAfter": after, "pageResult": pg.evaluate("window.result"),
+                                     "pageDigitsAfterEnd": page_digits, **extra}, before)
+            entry["keysWent"] = ask(f"{name}. Did your digits keep appearing as dots in the small window's PIN field the whole time? Press Y or N.")
+            finish(w)
+            return
         if how == "limit":
             while time.time() - t0 < 12 and not w.is_closed(): type_some(1)
             wait_until(lambda: pg.evaluate("window.result") is not None, 5)
@@ -374,6 +410,25 @@ with sync_playwright() as p:
 
     case_e("E1", "limit")
     case_e("E2", "leave")
+    case_e("E3", "prompt")
+    case_e("E4", "sheet")
+
+    # E5: back/forward cache with the PIN field up --------------------------
+    before = sends(); pg.bring_to_front(); pg.evaluate("startedPin(300000)")
+    w = wait_window()
+    if w:
+        say("E5. Wait a second, then click \"Use card\" in the small window once. Don't type anything.")
+        if SIMULATE: pause(1.5); sim_click(w, moved=True)
+        wait_until(lambda: w.is_closed() or w.evaluate("!document.getElementById('pinRow').hidden"), 60)
+        say("E5. Don't touch anything for a few seconds.")
+        pg.goto(f"http://other.localhost:{PORT}/"); pause(1.5)
+        mid = window_dead(w)
+        pg.go_back(); pause(2.0)
+        record("E5", w, {"windowWhileAway": mid, "windowAfterBack": window_dead(w), "restoredFromCache": pg.evaluate("window.persisted"),
+                         "pageResult": pg.evaluate("window.result === undefined ? null : window.result"), "events": events(w)}, before)
+        finish(w)
+    else:
+        record("E5", None, {"error": "no window opened"}, before)
 
     # D: a second display -----------------------------------------------------
     if ask("D. Is a second display connected to this Mac? Press Y or N.") == "y":
@@ -395,6 +450,8 @@ for c in report["cases"]:
     evs = first.get("events") or c.get("events") or []
     order = [f'{e["where"][0]}:{e["ev"]}' + (f'({e["key"]}{"*" if e["repeat"] else ""})' if e.get("key") else "") for e in evs]
     print(f'{c["case"]}: sent {len(c["sent"])}; events {" ".join(order[:24])}{" …" if len(order) > 24 else ""}')
+    if c["case"] == "E5" and "error" not in c:
+        print(f'E5: while away {c["windowWhileAway"]}; after back {c["windowAfterBack"]}; from cache {c["restoredFromCache"]}; page got {c["pageResult"]}')
     if "pageDigitsAfterEnd" in c:
         print(f'{c["case"]}: digits on the page after the end {c["pageDigitsAfterEnd"]}; window after {c["windowAfter"]}; page got {c["pageResult"]}')
 print("report:", udd / "report.json")

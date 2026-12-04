@@ -149,5 +149,6 @@ $('use').onclick = e => {
 $('pin').onkeydown = e => { if (e.key === 'Enter') useCard(); };
 $('other').onclick = () => finish({ fallback: true });
 $('cancel').onclick = () => finish({ error: 'The user cancelled', name: 'NotAllowedError' });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') $('cancel').click(); });
+// Escape cancels; in an ended window it does nothing, so no key closes it.
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !ended) $('cancel').click(); });
 start();

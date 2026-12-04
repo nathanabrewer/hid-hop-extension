@@ -34,7 +34,9 @@ served on http://*.localhost:18790. Checks:
  16. the time limit reached while the PIN field is up ends the request the
      same way: the window stays, the page gets the browser's error;
  17. a card operation started before the time limit finishes, and its
-     result reaches the page.
+     result reaches the page;
+ 18. a helper that never answers holds the card path for a minute past the
+     time limit at most: the request ends, the window stays, ended.
 
     python -m venv /tmp/pw && /tmp/pw/bin/pip install playwright && /tmp/pw/bin/playwright install chromium
     /tmp/pw/bin/python tests/card_rules_browser_test.py "$PWD"
@@ -69,6 +71,9 @@ while True:
         reply = {{"version": v}} if v != "none" else {{"error": "unknown op", "name": "NotSupportedError"}}
     elif op == "status": reply = {{"reader": "Test reader", "card": True}}
     elif rp == "pin-2": reply = {{"need": "pin", "wrong": False, "retries": 2}}
+    elif rp == "hang":
+        import time; time.sleep(600)
+        reply = {{"error": "stand-in helper: never", "name": "InvalidStateError"}}
     elif rp == "slow":
         import time; time.sleep(5)
         reply = {{"error": "stand-in helper: slow card", "name": "InvalidStateError"}}
@@ -392,6 +397,8 @@ with sync_playwright() as p:
         if not w.is_closed():
             w.keyboard.type("34"); pause(0.2)
             check("15 keys typed into the ended window go nowhere", w.evaluate("document.getElementById('pin').value") == "")
+            w.keyboard.press("Enter"); w.keyboard.press("Escape"); pause(0.5)
+            check("15 Enter and Escape don't close the ended window", not w.is_closed())
             w.click("#cancel"); pause(0.5)
             check("15 the person closes it", w.is_closed())
     else:
@@ -432,6 +439,23 @@ with sync_playwright() as p:
     else:
         check("17 the window opens", False)
     ps.close()
+
+    # 18. A helper that never answers.
+    ph = new_page(ctx); ph.goto(f"http://app.localhost:{PORT}/"); ph.bring_to_front()
+    t0 = time.time()
+    ph.evaluate("started({ rpName: 'hang', extra: { timeout: 1 } })")
+    w = wait_confirm()
+    if w:
+        use_after_arming(w)
+        r = settle(ph, timeout=90)
+        took = time.time() - t0
+        pause(0.5)
+        check("18 the request ends a minute after the limit", r is not None and "NotAllowedError" in r and 68 <= took <= 80, f"{r} after {took:.1f}s")
+        check("18 the window stays open, ended", not w.is_closed() and dead(w), w.inner_text("#status") if not w.is_closed() else "closed")
+        if not w.is_closed(): w.click("#cancel")
+    else:
+        check("18 the window opens", False)
+    ph.close()
 
     ctx.close()
 server.shutdown()

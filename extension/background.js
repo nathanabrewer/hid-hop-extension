@@ -13,9 +13,10 @@ importScripts('context-bg.js');      // tells the paired phone which login field
 // extension's settings (field-label settings reach them by message).
 chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 
-// request id -> { resolve, windowId, tabId, host, timer, engaged, working, expired }
+// request id -> { resolve, windowId, tabId, host, timer, deadline, engaged, working, expired, ceiling }
 const waiting = new Map();
 const MAX_REQUEST = 64 * 1024;   // bytes of JSON a page may hand over in one request
+const WORK_GRACE = 60 * 1000;    // how long past the time limit a running card operation may take
 
 const native = msg => new Promise(resolve => chrome.runtime.sendNativeMessage(HOST, msg, r =>
   resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message, hostMissing: true } : r)));
@@ -107,7 +108,7 @@ async function handle(msg, sender, page) {
   // long as the site said its request does, within the browser's usual bounds.
   const limit = Math.min(Math.max(Number(pk.timeout) || 120000, 10000), 300000);
   const timer = setTimeout(() => expire(id), limit);
-  const result = new Promise(resolve => waiting.set(id, { resolve, tabId: sender.tab.id, host: new URL(origin).host, timer }));
+  const result = new Promise(resolve => waiting.set(id, { resolve, tabId: sender.tab.id, host: new URL(origin).host, timer, deadline: Date.now() + limit }));
   page.id = id;   // from here, the page's port closing ends the request
   const rpId = msg.op === 'create' ? (pk.rp && typeof pk.rp.id === 'string' ? pk.rp.id : null) : (typeof pk.rpId === 'string' ? pk.rpId : null);
   await chrome.storage.session.set({ ['req:' + id]: { op: msg.op, origin, rpId, publicKey: pk, builtInAsked, card: !!st.card, devHelper: fit.dev ? helper.version : null } });
@@ -139,7 +140,7 @@ function settle(id, result) {
   const w = waiting.get(id);
   if (!w) return;
   waiting.delete(id);
-  clearTimeout(w.timer);
+  clearTimeout(w.timer); clearTimeout(w.ceiling);
   w.resolve(result);
   if (w.engaged) chrome.runtime.sendMessage({ type: 'request-ended', id }).catch(() => {});
   else if (w.windowId) chrome.windows.remove(w.windowId).catch(() => {});
@@ -190,14 +191,21 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   // the card for nobody. From here on the window is never closed from outside.
   if (msg.type === 'confirm-start' && fromConfirm) {
     const w = waiting.get(msg.id);
-    if (w) { w.engaged = true; w.working = true; }
+    if (w) {
+      w.engaged = true; w.working = true;
+      // A card operation gets a minute past the time limit to finish. A helper
+      // that never answers would otherwise hold the card path for every site;
+      // the request ends then, and the window is told, never closed.
+      clearTimeout(w.ceiling);
+      w.ceiling = setTimeout(() => settle(msg.id, timedOut), Math.max(w.deadline - Date.now(), 0) + WORK_GRACE);
+    }
     reply(!!w); return;
   }
   // The card wants its PIN: the window waits for the person again, so the
   // time limit applies again.
   if (msg.type === 'confirm-waiting' && fromConfirm) {
     const w = waiting.get(msg.id);
-    if (w) { w.working = false; if (w.expired) settle(msg.id, timedOut); }
+    if (w) { w.working = false; clearTimeout(w.ceiling); if (w.expired) settle(msg.id, timedOut); }
     reply(waiting.has(msg.id)); return;
   }
   if (msg.type === 'confirm-result' && fromConfirm && waiting.has(msg.id)) settle(msg.id, msg.result);

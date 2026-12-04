@@ -5,6 +5,8 @@
 //     hidhop-host --version      print the version and stop
 //     hidhop-host --status       say which reader is seen and whether a card is on it, and stop
 //
+// Debug builds also have bench checks (see "Bench checks" below).
+//
 // Otherwise it serves only the HID-HOP extension (see Callers).
 import CPCSC
 import Foundation
@@ -134,6 +136,73 @@ if arguments.contains("--status") {
     print("Card on a reader: \(state.card ? "yes" : "no")")
     exit(state.card ? 0 : 1)
 }
+
+#if DEBUG
+// Bench checks, in debug builds only (the installer builds the release
+// configuration). They show on a real reader what the card path relies on:
+// while a card operation holds the card in a transaction, another program's
+// command doesn't reach the card, and the status check still answers at once
+// without touching it.
+//
+//     hidhop-host --hold-card 10   hold the FIDO2 card in a transaction for 10 s
+//     hidhop-host --probe-card     from a second terminal: time how long this
+//                                  program's SELECT takes to reach the card, with
+//                                  no transaction of its own, then with one
+//     hidhop-host --time-status    from a second terminal: time 20 status checks
+func elapsed(since start: Date) -> String { String(format: "%.0f ms", Date().timeIntervalSince(start) * 1000) }
+func code(_ result: Int32) -> String { String(format: "%08X", UInt32(truncatingIfNeeded: result)) }
+
+if let at = arguments.firstIndex(of: "--hold-card") {
+    let seconds = at + 1 < arguments.endIndex ? UInt32(arguments[at + 1]) ?? 10 : 10
+    let start = Date()
+    let held: Void?
+    do {
+        held = try await readers.withCard { _ in
+            print("\(ISO8601DateFormatter().string(from: Date())) holding the card in a transaction for \(seconds) s (selected in \(elapsed(since: start)))")
+            sleep(seconds)
+        }
+    } catch {
+        print("could not hold the card: \(error)")
+        exit(1)
+    }
+    print(held == nil ? "no FIDO2 card found" : "\(ISO8601DateFormatter().string(from: Date())) released")
+    exit(held == nil ? 1 : 0)
+}
+if arguments.contains("--probe-card") {
+    let select: [UInt8] = [0x00, 0xA4, 0x04, 0x00, 0x08, 0xA0, 0x00, 0x00, 0x06, 0x47, 0x2F, 0x00, 0x01, 0x00]
+    guard let system = PCSC() else { print("no smart card service"); exit(1) }
+    for reader in system.readers() where reader.holdsCard {
+        for transaction in [false, true] {
+            let start = Date()
+            print("\(ISO8601DateFormatter().string(from: start)) \(reader.name): SELECT \(transaction ? "in a transaction of its own" : "with no transaction")")
+            var card = SCARDHANDLE(), cardProtocol: UInt32 = 0
+            let connected = SCardConnect(system.context, reader.name, PCSC.shared, PCSC.anyProtocol, &card, &cardProtocol)
+            print("  connect \(code(connected)) after \(elapsed(since: start))")
+            guard connected == 0 else { continue }
+            if transaction { print("  begin transaction \(code(SCardBeginTransaction(card))) after \(elapsed(since: start))") }
+            var request = SCARD_IO_REQUEST(dwProtocol: cardProtocol, cbPciLength: UInt32(MemoryLayout<SCARD_IO_REQUEST>.size))
+            var reply = [UInt8](repeating: 0, count: 258), length = UInt32(reply.count)
+            let sent = SCardTransmit(card, &request, select, UInt32(select.count), nil, &reply, &length)
+            let status = length >= 2 ? String(format: "%02X%02X", reply[Int(length) - 2], reply[Int(length) - 1]) : "-"
+            print("  transmit \(code(sent)), card answered \(status), after \(elapsed(since: start))")
+            if transaction { SCardEndTransaction(card, PCSC.leaveCard) }
+            SCardDisconnect(card, PCSC.leaveCard)
+        }
+    }
+    exit(0)
+}
+if arguments.contains("--time-status") {
+    var times: [Double] = []
+    var seen = 0
+    for _ in 0..<20 {
+        let start = Date()
+        if await readers.status().card { seen += 1 }
+        times.append(Date().timeIntervalSince(start) * 1000)
+    }
+    print(String(format: "20 status checks: card seen %d times, fastest %.1f ms, slowest %.1f ms", seen, times.min() ?? 0, times.max() ?? 0))
+    exit(0)
+}
+#endif
 
 // Serve only the HID-HOP extension, as named by the browser that started us.
 guard Callers.allowed(Array(arguments)) else {

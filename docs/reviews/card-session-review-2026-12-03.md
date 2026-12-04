@@ -20,7 +20,8 @@ No card, reader or other device was used. Nothing here has been seen on hardware
 
 - **Fit to merge into the line:** yes. Apart from the new time limit (S1, S2), nothing in the
   branch makes the line less safe, and it fixes more than it adds.
-- **Fit to release:** no, until S1 and S7 are fixed and F5 is seen on hardware (below).
+- **Fit to release:** no, until S1 and S7 are fixed and F5 is seen on hardware (below). S1 and S7
+  were fixed and re-checked the same day (see the re-check section).
 
 ## Status of earlier findings at `1de6efa`
 
@@ -76,6 +77,37 @@ Fixes that loosen nothing:
    `SCardGetStatusChange` with a zero timeout behaves as the code expects.
 3. The desktop check of the confirm window (focus order, placement, held keys, full screen),
    extended to where keystrokes go after the window closes (S1).
+
+## Re-check of the fixes (2026-12-03, at `bba2006`)
+
+The same reviewer re-checked the fixes for S1, S2 and S7 (`d238c21`, `d89cca0`). Every browser
+run put each page on a virtual authenticator, with a self-check that a deliberate hand-back was
+answered by it, so no request could reach a real security key. The extension's card rules browser
+test passed 51 of 51. The helper's Swift sources are unchanged since the run above.
+
+| Id | Status at `bba2006` | Basis |
+|---|---|---|
+| S1 | Closed. With the PIN field showing, a fragment change, `pushState`, `window.stop()`, `document.open`/`write` and adding or removing frames all leave the request alive. A reload, a navigation, the asking tab being closed, and the time limit leave the window open with the PIN field emptied and disabled; digits and Enter typed then reach neither the helper nor the page. A request ends only when the page's document goes away or its tab closes (`background.js:144-145, 168`) | Browser PoC; read (the security lane checked the lines) |
+| S2 | Closed. An operation started at 6 s under a 10 s limit delivered its result at 12.1 s; if the card then asks for a PIN, no PIN field shows and the request ends; nothing starts after the limit; nothing is delivered to a page that has navigated away | Browser PoC; read |
+| S7 | Closed. Eleven old or malformed version answers got no window, and the helper was sent nothing but the version request; a development helper is announced on its own alert line; the package script refuses a version that is not a plain `X.Y.Z` | Browser PoC; read; the package check line run |
+| S3, S4, S5, S6, S8 | Unchanged | Read |
+
+New, all Low:
+- **U1:** a running operation has no ceiling, so a busy or stuck helper holds the card path past
+  the limit until the person closes the window. A page cannot cause this alone. Fix: a ceiling on
+  the working state, after which the window is told (never closed), and a transaction timeout in
+  the helper.
+- **U2:** Escape closes the ended window. Fix: ignore Escape once the request has ended.
+- **U3:** the package script's version check is line-based, so a version with an embedded newline
+  passes. Fix: match the whole string.
+
+Verdict after the re-check:
+- **Install on a Mac with helper 0.6.0:** fit, judged with a stand-in helper; the package was
+  not examined.
+- **Release:** fit apart from the F5 hardware check and the desktop check of the confirm window.
+  The desktop check also covers S1 with a person typing, whether a page's `alert()` or the
+  browser's own sign-in sheet can take the keyboard from the confirm window, and the
+  back-forward cache.
 
 ## Found sound
 

@@ -214,6 +214,18 @@ let host = Host(cards: readers, log: writeLog)
 let input = FileHandle.standardInput, output = FileHandle.standardOutput
 // One request at a time until the browser closes the pipe.
 while let request = NativeMessage.read(from: input) {
+    // A card operation gets a watchdog before anything connects to the card
+    // (see Watchdog). The log line names only the version, the operation and
+    // "timeout"; there is no retry and no other card.
+    let op = request["op"] as? String
+    let card = op == "create" ? "create" : op == "get" ? "get" : nil
+    let watchdog = card.map { name in
+        Watchdog(seconds: Watchdog.cardOperation) {
+            writeLog("\(Host.version) \(name) timeout")
+            exit(3)
+        }
+    }
     let reply = await host.handle(request)
+    watchdog?.cancel()
     try? output.write(contentsOf: NativeMessage.encode(reply))
 }

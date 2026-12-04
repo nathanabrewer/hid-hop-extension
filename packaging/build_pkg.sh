@@ -45,6 +45,11 @@ if [ "$(printf '%s' "$VERSION" | wc -l | tr -d ' ')" != 0 ] ||
   echo "build_pkg.sh: refusing to package helper version '$VERSION': a release needs X.Y.Z" >&2
   exit 1
 fi
+# The bench checks exist only in debug builds; a package carries none of them.
+if strings "$BIN/hidhop-host" | grep -Eq -- '--hold-card|--probe-card|--time-status'; then
+  echo "build_pkg.sh: refusing to package a helper that contains the debug bench checks" >&2
+  exit 1
+fi
 
 # Everything lives under /Library: one install serves every account on the
 # Mac, and nothing sits in a folder macOS keeps browsers' helpers out of.

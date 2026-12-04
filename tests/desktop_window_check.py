@@ -29,9 +29,15 @@ Cases (each must send nothing to the helper unless it says "sends"):
       keyboard leave the window (the prompt's text is recorded);
   E4  the same, with the page starting a second request, which goes to the
       browser's own sign-in sheet (virtual authenticator only): does the
-      sheet take the keyboard;
-  E5  the page goes back and forth through the back/forward cache with the
-      PIN field up (no typing): what happens to the request and the window;
+      sheet take the keyboard. First the sheet is shown on its own, and the
+      person says whether it offers any other route (a phone or tablet,
+      iCloud Keychain, another device); if it does, E4 stops and says so;
+  E5  with the PIN field up, the person goes to another site in the address
+      bar and comes back with the Back button: what happens to the request
+      and the window, and whether the back/forward cache was used at all.
+
+Every security key must be unplugged for the whole check; it asks first and
+stops otherwise.
   D   A and B1 again on a second display, if there is one.
 
 Every event the window and the page see (focus, blur, pointer, mouse, key)
@@ -244,6 +250,11 @@ with sync_playwright() as p:
         case_b(prefix + "B1", "Click once on this page, so it comes in front of the small HID-HOP window.")
         case_b(prefix + "B2", "Click once on another app's window (Finder or Terminal), so the browser is not in front.")
 
+    if ask("Before we start: is every security key unplugged from this Mac, HID-HOP sticks included? Press Y or N.") != "y":
+        report["stopped"] = "a security key may be plugged in"
+        say("Stopped: unplug every security key, then start the check again.")
+        pause(3.0); ctx.close(); server.shutdown()
+        (udd / "report.json").write_text(json.dumps(report, indent=1)); print("stopped: a security key may be plugged in"); sys.exit(1)
     page_state("maximized"); pause(1.0)
     run_a_b()
 
@@ -411,7 +422,23 @@ with sync_playwright() as p:
     case_e("E1", "limit")
     case_e("E2", "leave")
     case_e("E3", "prompt")
-    case_e("E4", "sheet")
+
+    # E4, first: the browser's own sheet on its own, with the extension off.
+    presence(pg, SIMULATE); pg.bring_to_front()      # simulated: the virtual authenticator answers at once
+    sw.evaluate("chrome.storage.local.set({ enabled: false })")
+    pg.evaluate("second()"); pause(2.0)
+    routes = ask("E4. The browser's own sign-in sheet should be showing. Don't choose anything in it. Does it offer a phone or "
+                 "tablet, iCloud Keychain, or any other device? Press Y or N.", "ny")
+    say("E4. Now cancel the browser's sheet (its Cancel button), then wait.")
+    if SIMULATE: pause(0.5)
+    wait_until(lambda: pg.evaluate("window.result2") is not None, 90)
+    sw.evaluate("chrome.storage.local.set({ enabled: true })"); presence(pg, True)
+    report["cases"].append({"case": "E4-sheet", "sheet": "shown" if not SIMULATE else "simulated", "otherRoutesOffered": routes,
+                            "result": pg.evaluate("window.result2"), "sent": []})
+    if routes == "y":
+        report["cases"].append({"case": "E4", "error": "not run: the browser's sheet offered another route (recorded in E4-sheet)", "sent": []})
+    else:
+        case_e("E4", "sheet")
 
     # E5: back/forward cache with the PIN field up --------------------------
     before = sends(); pg.bring_to_front(); pg.evaluate("startedPin(300000)")
@@ -420,11 +447,20 @@ with sync_playwright() as p:
         say("E5. Wait a second, then click \"Use card\" in the small window once. Don't type anything.")
         if SIMULATE: pause(1.5); sim_click(w, moved=True)
         wait_until(lambda: w.is_closed() or w.evaluate("!document.getElementById('pinRow').hidden"), 60)
-        say("E5. Don't touch anything for a few seconds.")
-        pg.goto(f"http://other.localhost:{PORT}/"); pause(1.5)
-        mid = window_dead(w)
-        pg.go_back(); pause(2.0)
-        record("E5", w, {"windowWhileAway": mid, "windowAfterBack": window_dead(w), "restoredFromCache": pg.evaluate("window.persisted"),
+        pg.bring_to_front()
+        pg.evaluate("window.persisted = 'before leaving'")   # a page restored from the cache keeps this until its pageshow
+        say(f"E5. Click this browser's address bar, type other.localhost:{PORT} and press Return. When that page has loaded, "
+            "press the browser's Back button once.")
+        mid = None
+        if SIMULATE:
+            pg.goto(f"http://other.localhost:{PORT}/"); pause(1.5); mid = window_dead(w); pg.go_back()
+        else:
+            wait_until(lambda: "other.localhost" in pg.url, 180); pause(1.5); mid = window_dead(w)
+        wait_until(lambda: "app.localhost" in pg.url and pg.evaluate("typeof window.persisted === 'boolean'"), 180)
+        pause(1.5)
+        persisted = pg.evaluate("window.persisted === undefined ? null : window.persisted")
+        record("E5", w, {"windowWhileAway": mid, "windowAfterBack": window_dead(w), "restoredFromCache": persisted,
+                         "bfcache": "used" if persisted else "bfcache not exercised",
                          "pageResult": pg.evaluate("window.result === undefined ? null : window.result"), "events": events(w)}, before)
         finish(w)
     else:
@@ -451,7 +487,9 @@ for c in report["cases"]:
     order = [f'{e["where"][0]}:{e["ev"]}' + (f'({e["key"]}{"*" if e["repeat"] else ""})' if e.get("key") else "") for e in evs]
     print(f'{c["case"]}: sent {len(c["sent"])}; events {" ".join(order[:24])}{" …" if len(order) > 24 else ""}')
     if c["case"] == "E5" and "error" not in c:
-        print(f'E5: while away {c["windowWhileAway"]}; after back {c["windowAfterBack"]}; from cache {c["restoredFromCache"]}; page got {c["pageResult"]}')
+        print(f'E5: while away {c["windowWhileAway"]}; after back {c["windowAfterBack"]}; {c["bfcache"]}; page got {c["pageResult"]}')
+    if c["case"] == "E4-sheet":
+        print(f'E4-sheet: other routes offered: {c["otherRoutesOffered"]}; result {c["result"]}')
     if "pageDigitsAfterEnd" in c:
         print(f'{c["case"]}: digits on the page after the end {c["pageDigitsAfterEnd"]}; window after {c["windowAfter"]}; page got {c["pageResult"]}')
 print("report:", udd / "report.json")

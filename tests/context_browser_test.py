@@ -14,6 +14,7 @@ Screenshots go to /tmp/hopctx/.
 import base64, hashlib, hmac, http.server, json, os, pty, re, shutil, socketserver, struct, sys, tempfile, threading, time, tty
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from webauthn_guard import guard, new_page, self_check   # no test request may reach a real security key
 
 ROOT = Path(sys.argv[1]); EXT = ROOT / "extension"
 OUT = Path("/tmp/hopctx"); OUT.mkdir(exist_ok=True)
@@ -178,13 +179,13 @@ with sync_playwright() as p:
     check("extension loaded with its pinned id", sw.url.split("/")[2] == ext_id)
 
     # ---- not paired: nothing is sent at all
-    pg = ctx.new_page(); pg.goto(f"http://{HOST}:{PORT}/"); pg.wait_for_timeout(600)
+    pg = new_page(ctx); pg.goto(f"http://{HOST}:{PORT}/"); pg.wait_for_timeout(600)
     pg.click("#user"); pg.wait_for_timeout(900)
     check("unpaired browser sends nothing", not msgs and not bad_lines, f"{len(msgs)} {bad_lines[:1]}")
     check("unpaired: the toolbar icon's title says so", "not paired" in sw.evaluate("chrome.action.getTitle({})"))
 
     # ---- pairing: keys are taken only after Start, by key position, and answered with a hello
-    pair = ctx.new_page(); pair.goto(f"chrome-extension://{ext_id}/pair.html"); pair.wait_for_timeout(400)
+    pair = new_page(ctx); pair.goto(f"chrome-extension://{ext_id}/pair.html"); pair.wait_for_timeout(400)
     pair.keyboard.type(PAIR_TEXT)                       # not armed: ignored
     pair.wait_for_timeout(300)
     check("keys typed before Start pairing are ignored", pair.evaluate("chrome.runtime.sendMessage({type:'hopctx-status'}).then(s => s.paired)") is False)
@@ -209,7 +210,7 @@ with sync_playwright() as p:
     check("the toolbar icon's title says paired and plugged in", "paired, dongle plugged in" in sw.evaluate("chrome.action.getTitle({})"),
           sw.evaluate("chrome.action.getTitle({})"))
     pair.screenshot(path=str(OUT / "pair-done.png"))
-    popup = ctx.new_page(); popup.set_viewport_size({"width": 300, "height": 520}); popup.goto(f"chrome-extension://{ext_id}/popup.html"); popup.wait_for_timeout(700)
+    popup = new_page(ctx); popup.set_viewport_size({"width": 300, "height": 520}); popup.goto(f"chrome-extension://{ext_id}/popup.html"); popup.wait_for_timeout(700)
     popup.screenshot(path=str(OUT / "popup.png")); popup.close()
     stored = sw.evaluate("""async () => {
         const all = await chrome.storage.local.get(null);
@@ -328,7 +329,7 @@ with sync_playwright() as p:
 
     # ---- a tab the user is not looking at
     pg.click("#blank"); pg.wait_for_timeout(400)
-    other = ctx.new_page(); other.goto("about:blank"); other.bring_to_front(); other.wait_for_timeout(500)
+    other = new_page(ctx); other.goto("about:blank"); other.bring_to_front(); other.wait_for_timeout(500)
     mark = len(msgs)
     pg.evaluate("document.getElementById('user').focus()")
     pg.wait_for_timeout(1600)

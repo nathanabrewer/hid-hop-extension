@@ -39,6 +39,7 @@ import json, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from webauthn_guard import guard, new_page, self_check   # no test request may reach a real security key
 
 ROOT = Path(sys.argv[1]); EXT = ROOT / "extension"
 SIMULATE = "--simulate" in sys.argv
@@ -138,14 +139,15 @@ with sync_playwright() as p:
         args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
     ctx.add_init_script(RECORD)
     sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
-    idle = ctx.pages[0]
+    idle = guard(ctx, ctx.pages[0])
+    self_check(ctx, sw, f"http://app.localhost:{PORT}/")
     pause = lambda s: idle.wait_for_timeout(int(s * 1000))
     windows = lambda: sw.evaluate("chrome.windows.getAll({ populate: true }).then(ws => ws.map(w => ({ id: w.id, type: w.type, "
                                   "state: w.state, left: w.left, top: w.top, width: w.width, height: w.height, focused: w.focused, "
                                   "urls: (w.tabs || []).map(t => t.url) })))")
     confirm = lambda: [c for c in ctx.pages if "confirm.html" in c.url]
 
-    pg = ctx.new_page(); pg.goto(f"http://app.localhost:{PORT}/"); pg.bring_to_front()
+    pg = new_page(ctx); pg.goto(f"http://app.localhost:{PORT}/"); pg.bring_to_front()
     page_cdp = ctx.new_cdp_session(pg)
     def page_state(state):
         # The page's own window, through the browser's DevTools protocol.

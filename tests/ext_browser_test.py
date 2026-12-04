@@ -14,6 +14,7 @@ this test). It needs fido2 and cryptography, and must not live in ~/Documents,
 import json, os, shutil, sys, tempfile, time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from webauthn_guard import guard, new_page, self_check   # no test request may reach a real security key
 
 ROOT = Path(sys.argv[1])
 EXT = ROOT / "extension"
@@ -38,7 +39,9 @@ with sync_playwright() as p:
         args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
     sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
     print("extension id:", sw.url.split("/")[2], "expected", ext_id)
-    pg = ctx.new_page()
+    for page in ctx.pages: guard(ctx, page)
+    self_check(ctx, sw, "http://localhost:18770/")
+    pg = new_page(ctx)
     pg.goto("http://localhost:18770/")
     pg.bring_to_front()   # the card is offered only to the page in front, as a click implies
     def step(btn, choose):
@@ -86,7 +89,7 @@ with sync_playwright() as p:
     pg.goto("http://localhost:18770/?pm=2")
     r5 = step("#login", "#use")
     print("1Password-style accessors after us: pmSaw =", pg.evaluate("window.pmSaw"))
-    pg2 = ctx.new_page()
+    pg2 = new_page(ctx)
     pg2.add_init_script("""(() => { const c = navigator.credentials, P = CredentialsContainer.prototype; window.pmSaw = 0;
       for (const r of ['create', 'get']) { const n = async function (o) { window.pmSaw++; return P[r].call(this, o); };
         Object.defineProperty(c, r, { configurable: false, get() { return n; } }); } })()""")

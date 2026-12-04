@@ -43,6 +43,7 @@ import json, os, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from webauthn_guard import guard, new_page, self_check   # no test request may reach a real security key
 
 ROOT = Path(sys.argv[1]); EXT = ROOT / "extension"
 ext_id = (EXT / "EXTENSION_ID").read_text().split()[0]
@@ -128,7 +129,8 @@ with sync_playwright() as p:
     sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
     # Playwright's sync API notices new windows only while it is called, so
     # waits go through a page's own timer, never time.sleep.
-    idle = ctx.pages[0]
+    idle = guard(ctx, ctx.pages[0])
+    self_check(ctx, sw, f"http://app.localhost:{PORT}/")
     pause = lambda seconds: idle.wait_for_timeout(int(seconds * 1000))
     confirm = lambda: [c for c in ctx.pages if "confirm.html" in c.url]
     def wait_confirm(timeout=12.0):
@@ -146,7 +148,7 @@ with sync_playwright() as p:
         return None
 
     # 1. One window for the page in front; only the id in its address.
-    pg = ctx.new_page(); pg.goto(f"http://app.localhost:{PORT}/"); pg.bring_to_front()
+    pg = new_page(ctx); pg.goto(f"http://app.localhost:{PORT}/"); pg.bring_to_front()
     pg.evaluate("started()")
     w = wait_confirm()
     check("1 window opens for the page in front", w is not None)
@@ -165,7 +167,7 @@ with sync_playwright() as p:
         pause(0.5)
         check("2 a key press straight after focusing does not use the card", card_ops() == [], str(card_ops()))
         # 3. A second request while this one is open.
-        pg2 = ctx.new_page(); pg2.goto(f"http://second.localhost:{PORT}/"); pg2.bring_to_front()
+        pg2 = new_page(ctx); pg2.goto(f"http://second.localhost:{PORT}/"); pg2.bring_to_front()
         pg2.evaluate("started()"); pause(1.5)
         r2 = pg2.evaluate("window.replies")
         check("3 a second request gets the browser's flow, no second window", len(confirm()) == 1 and r2 and r2[0].get("fallback") is True, str(r2))
@@ -188,7 +190,7 @@ with sync_playwright() as p:
         if c.url == "about:blank" and c is not idle: c.close()
 
     # 5. Frames.
-    fr = ctx.new_page(); fr.goto(f"http://app.localhost:{PORT}/framed"); fr.bring_to_front(); pause(0.5)
+    fr = new_page(ctx); fr.goto(f"http://app.localhost:{PORT}/framed"); fr.bring_to_front(); pause(0.5)
     xf = [f for f in fr.frames if "other.localhost" in f.url][0]
     xf.evaluate("started()"); pause(1.5)
     check("5 a cross-origin frame gets the browser's flow, no window", not confirm() and xf.evaluate("window.replies")[:1] == [{"fallback": True}],
@@ -203,7 +205,7 @@ with sync_playwright() as p:
     fr.close()
 
     # 6. "Platform only".
-    pp = ctx.new_page(); pp.goto(f"http://app.localhost:{PORT}/"); pp.bring_to_front()
+    pp = new_page(ctx); pp.goto(f"http://app.localhost:{PORT}/"); pp.bring_to_front()
     pp.evaluate("window.replies = []; started({ extra: { authenticatorSelection: { authenticatorAttachment: 'platform' } } })"); pause(1.5)
     check("6 a platform-only request gets the browser's flow", not confirm() and pp.evaluate("window.replies")[:1] == [{"fallback": True}],
           str(pp.evaluate("window.replies")))
@@ -247,7 +249,7 @@ with sync_playwright() as p:
         w.hover("#cancel"); w.click("#use"); pause(0.8)
     for name, want_field, want_text in (("pin-2", True, "2 tries left before the card blocks its PIN"),
                                         ("pin-0", False, "blocked its PIN")):
-        pq = ctx.new_page(); pq.goto(f"http://app.localhost:{PORT}/"); pq.bring_to_front()
+        pq = new_page(ctx); pq.goto(f"http://app.localhost:{PORT}/"); pq.bring_to_front()
         pq.evaluate(f"started({{ rpName: '{name}' }})")
         w = wait_confirm()
         if not w:
@@ -260,7 +262,7 @@ with sync_playwright() as p:
         w.click("#cancel"); settle(pq); pq.close()
 
     # 10. Attestation asked for.
-    pa = ctx.new_page(); pa.goto(f"http://app.localhost:{PORT}/"); pa.bring_to_front()
+    pa = new_page(ctx); pa.goto(f"http://app.localhost:{PORT}/"); pa.bring_to_front()
     pa.evaluate("started({ extra: { attestation: 'direct' } })")
     w = wait_confirm()
     if w:
@@ -279,7 +281,7 @@ with sync_playwright() as p:
     pa.close()
 
     # 11. A click with no pointer movement.
-    pm = ctx.new_page(); pm.goto(f"http://app.localhost:{PORT}/"); pm.bring_to_front()
+    pm = new_page(ctx); pm.goto(f"http://app.localhost:{PORT}/"); pm.bring_to_front()
     pm.evaluate("started()")
     w = wait_confirm()
     if w:
@@ -303,7 +305,7 @@ with sync_playwright() as p:
     pm.close()
 
     # 12. A hand-back tells the page nothing more.
-    pn = ctx.new_page(); pn.goto(f"http://app.localhost:{PORT}/"); pn.bring_to_front()
+    pn = new_page(ctx); pn.goto(f"http://app.localhost:{PORT}/"); pn.bring_to_front()
     pn.evaluate("window.replies = []; started({ rpName: 'nokey' })")
     w = wait_confirm()
     if w:
@@ -319,12 +321,12 @@ with sync_playwright() as p:
     settle(pn); pn.close()
 
     # 13. Time limit, and the popup meanwhile.
-    pt = ctx.new_page(); pt.goto(f"http://app.localhost:{PORT}/"); pt.bring_to_front()
+    pt = new_page(ctx); pt.goto(f"http://app.localhost:{PORT}/"); pt.bring_to_front()
     t0 = time.time()
     pt.evaluate("started({ extra: { timeout: 1000 } })")
     w = wait_confirm()
     check("13 the window opens", w is not None)
-    popup = ctx.new_page(); popup.goto(f"chrome-extension://{ext_id}/popup.html"); pause(1.5)
+    popup = new_page(ctx); popup.goto(f"chrome-extension://{ext_id}/popup.html"); pause(1.5)
     state = popup.inner_text("#state")
     check("13 the popup says a request is waiting", "is waiting in its own window" in state and "app.localhost" in state, state)
     popup.close()
@@ -338,18 +340,18 @@ with sync_playwright() as p:
     for version, shown in (("0.5.0", "is version 0.5.0"), ("none", "is an older version"), ("0.6.0-dev-x", "is version 0.6.0-dev-x")):
         (udd / "version").write_text(version)
         before = len(ops())
-        po = ctx.new_page(); po.goto(f"http://app.localhost:{PORT}/"); po.bring_to_front()
+        po = new_page(ctx); po.goto(f"http://app.localhost:{PORT}/"); po.bring_to_front()
         po.evaluate("window.replies = []; started()"); pause(1.5)
         r = po.evaluate("window.replies")
         check(f"14 helper '{version}': the page gets the browser's flow, no window", not confirm() and r[:1] == [{"fallback": True}], str(r))
         check(f"14 helper '{version}': it is asked only its version", ops()[before:] == ["version"], str(ops()[before:]))
         po.close()
-        popup = ctx.new_page(); popup.goto(f"chrome-extension://{ext_id}/popup.html"); pause(1.0)
+        popup = new_page(ctx); popup.goto(f"chrome-extension://{ext_id}/popup.html"); pause(1.0)
         state = popup.inner_text("#state")
         check(f"14 helper '{version}': the popup says it needs updating", shown in state and "needs 0.6.0 or later" in state, state)
         popup.close()
     (udd / "version").write_text("0.6.0-dev")
-    pd = ctx.new_page(); pd.goto(f"http://app.localhost:{PORT}/"); pd.bring_to_front()
+    pd = new_page(ctx); pd.goto(f"http://app.localhost:{PORT}/"); pd.bring_to_front()
     pd.evaluate("started()")
     w = wait_confirm()
     check("14 a development helper gets the window", w is not None)
@@ -359,7 +361,7 @@ with sync_playwright() as p:
         w.click("#cancel")
     settle(pd); pd.close()
     (udd / "version").write_text("0.7.1")
-    pn = ctx.new_page(); pn.goto(f"http://app.localhost:{PORT}/"); pn.bring_to_front()
+    pn = new_page(ctx); pn.goto(f"http://app.localhost:{PORT}/"); pn.bring_to_front()
     pn.evaluate("started()")
     w = wait_confirm()
     check("14 a later release gets the window, with no development note", w is not None and not w.is_visible("#dev"))
@@ -372,7 +374,7 @@ with sync_playwright() as p:
             return p.disabled && p.value === '' && u.hidden && /request has ended/.test(document.getElementById('status').textContent); })()""")
 
     # 15. The page can't end an engaged request without leaving; leaving leaves the window.
-    pe = ctx.new_page(); pe.goto(f"http://app.localhost:{PORT}/"); pe.bring_to_front()
+    pe = new_page(ctx); pe.goto(f"http://app.localhost:{PORT}/"); pe.bring_to_front()
     pe.evaluate("started({ rpName: 'pin-2', extra: { timeout: 60000 } })")
     w = wait_confirm()
     if w:
@@ -397,7 +399,7 @@ with sync_playwright() as p:
     pe.close()
 
     # 16. The time limit while the PIN field is up.
-    pl = ctx.new_page(); pl.goto(f"http://app.localhost:{PORT}/"); pl.bring_to_front()
+    pl = new_page(ctx); pl.goto(f"http://app.localhost:{PORT}/"); pl.bring_to_front()
     t0 = time.time()
     pl.evaluate("started({ rpName: 'pin-2', extra: { timeout: 1 } })")
     w = wait_confirm()
@@ -415,7 +417,7 @@ with sync_playwright() as p:
     pl.close()
 
     # 17. A card operation that runs past the limit still answers the page.
-    ps = ctx.new_page(); ps.goto(f"http://app.localhost:{PORT}/"); ps.bring_to_front()
+    ps = new_page(ctx); ps.goto(f"http://app.localhost:{PORT}/"); ps.bring_to_front()
     t0 = time.time()
     ps.evaluate("started({ rpName: 'slow', extra: { timeout: 1 } })")
     w = wait_confirm()

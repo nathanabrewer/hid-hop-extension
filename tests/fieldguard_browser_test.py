@@ -10,6 +10,7 @@ field and checks the toolbar badge. Screenshots of the on-page label go to
 import http.server, socketserver, sys, tempfile, threading
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from webauthn_guard import guard, new_page, self_check   # no test request may reach a real security key
 
 ROOT = Path(sys.argv[1]); EXT = ROOT / "extension"; OUT = Path("/tmp/fieldguard"); OUT.mkdir(exist_ok=True)
 
@@ -53,7 +54,7 @@ with sync_playwright() as p:
     ctx = p.chromium.launch_persistent_context(tempfile.mkdtemp(prefix="fg-"), channel="chromium", headless=True,
         viewport={"width": 900, "height": 900}, args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
     sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
-    pg = ctx.new_page(); pg.goto("http://127.0.0.1:18781/"); pg.wait_for_timeout(800)
+    pg = new_page(ctx); pg.goto("http://127.0.0.1:18781/"); pg.wait_for_timeout(800)
     tab = sw.evaluate("async () => (await chrome.tabs.query({active: true, currentWindow: true}))[0].id")
     for sel, in_frame, want in CASES:
         target = pg.frame_locator("#fr").locator(sel) if in_frame else pg.locator(sel)

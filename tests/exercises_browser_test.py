@@ -133,6 +133,12 @@ try:
         check("a cross-site fetch: refused", raw("/api/state", dict(good, **{"Sec-Fetch-Site": "cross-site"}))[0] == 403)
         code, body = raw("/api/probe", dict(good, **{"Content-Type": "application/json"}), "POST", b'{"reader": "x"}')
         check("card calls do nothing with card reading off", code == 200 and "off in this run" in body, body)
+        import socket
+        with socket.create_connection(("127.0.0.1", PORT), timeout=5) as sock:   # must answer, not wait for more body
+            sock.sendall((f"POST /api/probe HTTP/1.1\r\nHost: localhost:{PORT}\r\nX-Exercise-Token: {token}\r\n"
+                          "Content-Length: -1\r\n\r\n").encode())
+            first = sock.recv(64).decode(errors="replace")
+        check("a negative Content-Length is refused at once", first.startswith("HTTP/1.0 400") or first.startswith("HTTP/1.1 400"), first)
         ctx.close()
 finally:
     srv.terminate()

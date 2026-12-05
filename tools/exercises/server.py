@@ -239,7 +239,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self.api_ok():
             return self.send(403, {"error": "not this page"})
         try:
-            ask = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 4096)) or b"{}")
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 <= length <= 4096:   # a negative length would read until the client closes
+                return self.send(400, {"error": "bad request"})
+            ask = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             return self.send(400, {"error": "bad request"})
         run = {"/api/probe": probe, "/api/cardtime": card_time}.get(self.path)

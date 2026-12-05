@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Bitwarden 2026.10 (content/fido2-page-script.js), also Sticky Password
 // (spWebAuthnPageScript.js, injected <script>), Zoho Vault (passkey_main.out.js),
 // Proton Pass (webauthn.js) and LastPass (web-client-credentials-overrides.js,

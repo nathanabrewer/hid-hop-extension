@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // What the phone is told about the focused login field: the message format.
 //
 // The phone holds the passwords and the dongle types them; this extension only

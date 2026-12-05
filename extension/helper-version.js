@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Which helper this extension offers the card through.
 //
 // What the extension's windows say about the card path is kept by helper 0.6.0

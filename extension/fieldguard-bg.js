@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Field guard, toolbar side: the extension badge shows what the focused field in
 // each tab is (PW / NEW / USER / OTP / no badge for anything else), so it's
 // visible even when the on-page label is scrolled away or turned off.

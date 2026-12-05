@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 # Builds the macOS installer for the HID-HOP helper: a universal program,
 # signed with a Developer ID, in a signed package, notarized when a notary
 # profile is given.

@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Desktop check of the confirmation window, with a person at the Mac.
 
 Runs a visible Chromium with a throwaway profile in a temporary folder (never

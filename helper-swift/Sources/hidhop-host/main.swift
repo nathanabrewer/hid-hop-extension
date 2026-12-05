@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // The program Chrome, Edge or Brave starts for the HID-HOP extension. It
 // reads requests on its standard input, talks to a FIDO2 card through the
 // Mac's smart card service, and writes the answers to its standard output.

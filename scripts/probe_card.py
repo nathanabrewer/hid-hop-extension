@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """First look at a Cryptnox card in a USB (CCID) reader, over PC/SC.
 
 Lists readers, then for each card:

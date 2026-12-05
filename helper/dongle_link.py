@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Passes lines from the browser extension to the HID-HOP dongle's serial port.
 
 The extension tells the paired phone which login field has focus. The route is

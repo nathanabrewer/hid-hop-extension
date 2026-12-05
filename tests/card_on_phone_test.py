@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Checks the web test page (tools/card-on-phone) in Chromium with a virtual NFC
 security key that has no PIN: register, sign in, and the page's own
 verification of the signature. A real card on a real phone is the same page

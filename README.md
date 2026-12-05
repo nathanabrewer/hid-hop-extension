@@ -220,8 +220,21 @@ CONSOLE_PORT=8768 .venv/bin/python tools/signing-console/server.py
 open http://localhost:8768/
 ```
 
-## Third-party material
+## License
+
+Copyright 2026 The HID-HOP authors.
+
+The extension, the helpers, the installer scripts, the tools and the tests are
+licensed under the [Apache License, Version 2.0](LICENSE). Each source file
+says so in its first lines (`SPDX-License-Identifier: Apache-2.0`).
+
+### Third-party material
 
 `helper-swift/Sources/HIDHopHostKit/Resources/public_suffix_list.dat` is the
 [Public Suffix List](https://publicsuffix.org), used unmodified under the
-Mozilla Public License 2.0 (its header carries the notice).
+Mozilla Public License 2.0 (its header carries the notice). It is not covered
+by the Apache License.
+
+Product names in `tests/pm_compat/` and `docs/` belong to their owners. They
+name the software whose behaviour a test simulates or a document describes;
+the simulations were written for this project.

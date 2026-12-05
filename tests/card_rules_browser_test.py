@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Browser test of the rules the extension applies before the card is used.
 
 Playwright Chromium loads extension/. A stand-in helper, registered only in

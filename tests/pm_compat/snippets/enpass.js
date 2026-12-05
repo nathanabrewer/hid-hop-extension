@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Enpass 6.11 (injected/scripts/webauthnInterceptor.js): MAIN content script,
 // document_start, all_frames. Binds the PROTOTYPE methods to whatever
 // navigator.credentials is at load, then assigns plain functions to the PROTOTYPE.

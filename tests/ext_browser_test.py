@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Browser test of the extension: Playwright Chromium loads extension/, the
 Python helper runs in fake-card mode, and a plain WebAuthn site
 (tests/ext_site.py on :18770, start it first) registers and signs in.

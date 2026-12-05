@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Pairing page. The phone makes the key and the dongle types it here: 64 hex
 // characters and 8 check characters.
 //

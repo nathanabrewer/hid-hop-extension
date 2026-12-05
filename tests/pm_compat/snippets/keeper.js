@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Keeper 18.2 (content_scripts/webauthn/webauthn.js): MAIN content script,
 // document_start, all_frames. Binds the PROTOTYPE methods to whatever
 // navigator.credentials is at load, then assigns onto the instance.

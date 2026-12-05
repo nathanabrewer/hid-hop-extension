@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Isolated world: carries requests from inject.js (page world) to the
 // extension and answers back. Chrome attaches this frame's real origin to the
 // connection (sender.origin), so the page can't speak for another site.

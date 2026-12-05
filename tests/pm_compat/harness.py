@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Password-manager compatibility harness: each snippet in snippets/ rebuilds
 one extension's WebAuthn hook (see docs/password-manager-compat.md). Runs
 them with our inject.js in both load orders in headless Chromium (a CDP

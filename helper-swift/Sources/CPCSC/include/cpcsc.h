@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // The handful of PC/SC functions the helper needs.
 //
 // macOS ships these in PCSC.framework, but marks that framework's module as

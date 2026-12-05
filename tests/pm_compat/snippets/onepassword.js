@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // 1Password 8.12 (inline/injected/webauthn-listeners.js): MAIN content script,
 // document_start, all_frames. Captures the container's create/get bound to
 // whatever navigator.credentials is at load, then installs NON-configurable
@@ -18,7 +21,7 @@
     Object.defineProperty(navigator.credentials, kind, {
       configurable: false, enumerable: true,
       get() { return n; },
-      set(v) { console.warn(`Cannot overwrite navigator.credentials.${kind} method while 1Password is enabled`); },
+      set(v) { console.warn(`${NAME} simulation: navigator.credentials.${kind} stays hooked`); },
     });
   }
   for (const m of ['isConditionalMediationAvailable', 'isUserVerifyingPlatformAuthenticatorAvailable', 'getClientCapabilities']) {

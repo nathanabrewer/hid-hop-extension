@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 # Development only: installs the Python helper for this account, for the
 # phone relay, which the signed helper (com.hidhop.host) does not do yet. It
 # registers as com.hidhop.cryptnox, the name the extension uses for the relay

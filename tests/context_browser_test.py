@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Browser test of the path that tells the phone which login field has focus.
 
 Chromium loads the extension. The real native helper (helper/native_host.py)

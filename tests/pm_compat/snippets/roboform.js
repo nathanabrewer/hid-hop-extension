@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // RoboForm 10.0 (inject.js): MAIN content script, document_start, all_frames,
 // match_about_blank. Shadows Navigator.prototype.credentials with an OWN data
 // property on the navigator instance (writable, configurable) holding a plain

@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Software stand-in for a FIDO2 NFC card on a reader: P-256, user presence
 always set (as NFC gives it), no PIN. Used by the tests and by the native
 host's CRYPTNOX_HOST_FAKE mode."""

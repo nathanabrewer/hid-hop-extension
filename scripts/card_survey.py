@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Read-only survey of a smart card on a PC/SC reader: which applets answer,
 full CTAP2 GetInfo, and chip data. Nothing is written to the card: only
 SELECT, GET DATA and CTAP2 GetInfo / credential counts are sent.

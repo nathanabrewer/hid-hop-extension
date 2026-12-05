@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """End-to-end test of the helper without hardware.
 
 A software authenticator stands in for the card. Everything else is real:

@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // NordPass 7.12 (js/passkeys.js): MAIN content script, document_start,
 // all_frames. Assigns a Proxy(apply) to the PROTOTYPE methods; fallback is
 // e.apply(t, n) with the caller's `this`. Forces isUVPAA to true.

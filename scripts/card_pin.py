@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Set or change the FIDO2 PIN on a card in a PC/SC (NFC/CCID) reader.
 
 Many sites (banks especially) require user verification, which on a security

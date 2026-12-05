@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Keeps a test browser's own WebAuthn away from real security keys.
 
 When the extension hands a request back, Chromium runs its own WebAuthn, and

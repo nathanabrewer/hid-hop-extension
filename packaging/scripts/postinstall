@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 # Versions before 0.5.0 registered the helper with the browsers as
 # com.hidhop.cryptnox, the name an earlier per-user developer install also
 # used; a per-user registration takes precedence over this one. The helper is

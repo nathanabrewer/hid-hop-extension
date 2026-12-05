@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Dashlane 6.2646 (content/pageScripts/dashlane-webauthn-page-script.js): MAIN
 // content script, document_start, all_frames, https only. Wraps the PROTOTYPE
 // methods in a Proxy(apply) and re-defines them with defineProperty({value})

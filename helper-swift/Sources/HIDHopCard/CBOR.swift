@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 import Foundation
 
 /// The part of CBOR (RFC 8949) that FIDO2 cards speak: integers, byte and

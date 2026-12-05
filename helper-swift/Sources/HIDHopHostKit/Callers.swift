@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 /// Who may use this helper. When Chrome, Edge or Brave start a native
 /// messaging helper, they pass the calling extension's origin as its first
 /// argument. The helper serves only the HID-HOP extension; anything else is

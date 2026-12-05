@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Tells the paired phone which login field has focus (see hopctx.js for the
 // message and why it carries fingerprints instead of addresses).
 //

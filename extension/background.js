@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Decides, per WebAuthn call, whether the card on the reader handles it. The
 // person chooses in a small window that names the site, so a card left on the
 // reader can't be used silently by a web page. The browser's own rules for

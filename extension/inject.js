@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Runs in the page's own JS world (MAIN). Routes navigator.credentials
 // create/get for public-key credentials to the card on the reader when the user
 // chooses it, and falls back to the browser's own WebAuthn otherwise.

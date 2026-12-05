@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Builds the extension's icons from the HID-HOP site icon (HOP Guard on a plug).
 
     .venv/bin/python scripts/make_icons.py [path/to/hopguard-icon-192.png]

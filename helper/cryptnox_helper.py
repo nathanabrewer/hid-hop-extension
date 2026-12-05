@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Cryptnox card helper: FIDO2 sign-in and RFC 9421 request signing for a
 browser page, through a USB NFC/CCID card reader.
 

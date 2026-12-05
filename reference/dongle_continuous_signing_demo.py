@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """End-to-end demo of continuous request signing (docs/continuous-signing-design.md).
 
 Plays both sides of "our own web app": the browser (python-fido2 over USB

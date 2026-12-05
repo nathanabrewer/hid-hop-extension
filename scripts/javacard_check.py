@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Check a Java Card's FIDO applet the way a phone reaches it.
 
 A phone (iPhone Safari, Android Play Services) sends one SELECT for the FIDO

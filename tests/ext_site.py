@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """A plain WebAuthn site for testing the extension: it knows nothing about
 Cryptnox and calls navigator.credentials the standard way. The server
 verifies registration and sign-in with python-fido2.

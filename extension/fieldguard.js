@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Field guard: says what kind of field has the keyboard focus, and on which
 // site, before anything is typed into it. A password typed by hand or by the
 // HID-HOP dongle should only ever land in a password field on the site it

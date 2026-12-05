@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Serve the signing console, its API and the helper with a software card,
 so the page can be tried in a browser without hardware.
 

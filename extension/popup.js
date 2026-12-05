@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 const $ = s => document.getElementById(s);
 chrome.runtime.sendMessage({ type: 'hopctx-status' }).then(s => {
   hopRenderStatus($('status'), s);

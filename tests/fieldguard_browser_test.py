@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Browser test of the field guard (extension/fieldguard.js).
 
 Serves a page of realistic fields on 127.0.0.1:18781 with a login frame from a

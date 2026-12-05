@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Stands in for bridge.js + the extension: every request is offered to the
 // "card", which answers "fallback" (the user clicked "Use another method").
 window.addEventListener('message', e => {

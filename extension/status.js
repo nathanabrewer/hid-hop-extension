@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // The pairing and link status, as the popup and the pairing page both show it.
 //
 // It says only what this side knows. The browser hears from the phone once,

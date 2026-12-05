@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """The helper relays one shape of line to the dongle and refuses everything
 else, so the extension can never be used to send the dongle a command.
 

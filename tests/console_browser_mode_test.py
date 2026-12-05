@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Console in browser mode ("tap to get a session"): a CDP virtual NFC
 authenticator plays the card, and every page is guarded (tests/webauthn_guard.py):
 no request reaches a real key. Start the console first:

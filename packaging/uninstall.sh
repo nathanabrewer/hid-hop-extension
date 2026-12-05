@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 # Removes the HID-HOP helper from this Mac:
 #   sudo "/Library/Application Support/HID-HOP/uninstall.sh"
 # The browser extension is removed in the browser itself. Each person's log,

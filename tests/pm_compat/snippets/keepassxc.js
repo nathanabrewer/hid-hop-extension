@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // KeePassXC-Browser 1.10 (content/passkeys.js): an ISOLATED content script at
 // document_start awaits two runtime.sendMessage round-trips, then appends a
 // <script src=chrome-extension://.../content/passkeys.js>, so it runs late
@@ -27,5 +30,5 @@
     Object.defineProperty(navigator, 'credentials', { value: passkeysCredentials });
     Object.defineProperty(PublicKeyCredential, 'isConditionalMediationAvailable', { value: async () => false });
     Object.defineProperty(PublicKeyCredential, 'isUserVerifyingPlatformAuthenticatorAvailable', { value: async () => true });
-  } catch (err) { console.log('Cannot override navigator.credentials: ', err); }
+  } catch (err) { console.log(`${NAME} simulation: navigator.credentials not replaced`, err); }
 })();

@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // The window that asks before the card is used. Only the request's id is in
 // its address; what it shows and sends comes from the extension's session
 // storage, which pages and content scripts can't reach.

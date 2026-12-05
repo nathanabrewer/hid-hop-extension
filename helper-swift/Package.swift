@@ -1,4 +1,7 @@
 // swift-tools-version: 5.9
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 import PackageDescription
 
 // The program a browser starts so that a web page can use a FIDO2 card in a

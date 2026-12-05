@@ -1,3 +1,6 @@
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Browser test of "Let this site use my security key" (extension/inject.js relax()).
 
 A page on http://localhost:18783 asks for a passkey the way some banks do:

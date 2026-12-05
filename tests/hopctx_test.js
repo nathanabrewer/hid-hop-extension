@@ -1,3 +1,6 @@
+// Copyright 2026 The HID-HOP authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Unit test of the message format (extension/hopctx.js) against a vector
 // computed independently in Python (hid-hop-ios VaultKit, make_fixtures.py).
 // The phone app's tests check the same bytes.

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 The HID-HOP authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Local API service for the HID-HOP continuous-signing console.
 
 Serves the console page and a small "bank" API on http://localhost:8766.

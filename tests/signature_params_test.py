@@ -16,6 +16,7 @@ import base64
 import http.client
 import importlib.util
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -83,6 +84,7 @@ for name, bad in [
     ("created as a string", INNER + f';created="{NOW}";nonce="{NONCE}";keyid="{KEYID}";alg="ecdsa-p256-sha256"'),
     ("nonce as an integer", INNER + f';created={NOW};nonce={NONCE};keyid="{KEYID}";alg="ecdsa-p256-sha256"'),
     ("a nonce that isn't a decimal number", INNER + f';created={NOW};nonce="+7";keyid="{KEYID}";alg="ecdsa-p256-sha256"'),
+    ("a nonce with leading zeros", INNER + f';created={NOW};nonce="007";keyid="{KEYID}";alg="ecdsa-p256-sha256"'),
     ("a second signature", INNER + ISSUED + ", sig2=" + INNER + ISSUED),
     ("text after the parameters", INNER + ISSUED + " x"),
     ("an unclosed string", INNER + ISSUED + ';tag="x'),
@@ -117,8 +119,8 @@ def console_try(params, extra=(), sig_label="sig1", input_label="sig1"):
     comp = {"@method": "POST", "@target-uri": console.ORIGIN + FakeRequest.path,
             "content-digest": digest, "content-type": "application/json"}
     base = "\n".join(f'"{c}": {comp[c]}' for c in console.COMPONENTS) + f'\n"@signature-params": {params}'
-    console.sessions[KEYID] = {"key": key.public_key(), "expires": time.time() + 600, "last_nonce": 0,
-                               "origin": console.ORIGIN, "signed": 0}
+    console.sessions[KEYID] = {"sid": KEYID, "key": key.public_key(), "expires": time.time() + 600,
+                               "last_nonce": 0, "signed": 0}
     headers = [("Signature-Input", f"{input_label}={params}"), ("Signature", f"{sig_label}=:{sign(key, base)}:"),
                ("Content-Digest", digest), ("Content-Type", "application/json"), *extra]
     ok, checks, _ = console.verify(FakeRequest(headers), body)
@@ -136,6 +138,46 @@ ok, checks, _ = console_try(INNER + ISSUED, sig_label="sig2")
 check("console: a Signature under another label is refused", not ok, checks)
 ok, checks, last = console_try(INNER + ISSUED)
 check("console: an ordinary signed request still verifies", ok and last == NONCE, checks)
+
+
+# Two copies of one request checked at the same moment. The key below takes
+# 50 ms per verification, so both copies pass the first nonce check before
+# either records its nonce; only the second check, made together with the
+# update, can stop one of them.
+class SlowKey:
+    def __init__(self, real):
+        self.real = real
+
+    def verify(self, *args):
+        time.sleep(0.05)
+        return self.real.verify(*args)
+
+
+body = b'{"to":"savings","amount":5}'
+digest = console.content_digest(body)
+comp = {"@method": "POST", "@target-uri": console.ORIGIN + FakeRequest.path,
+        "content-digest": digest, "content-type": "application/json"}
+params = INNER + ISSUED
+base = "\n".join(f'"{c}": {comp[c]}' for c in console.COMPONENTS) + f'\n"@signature-params": {params}'
+headers = [("Signature-Input", f"sig1={params}"), ("Signature", f"sig1=:{sign(key, base)}:"),
+           ("Content-Digest", digest), ("Content-Type", "application/json")]
+console.sessions[KEYID] = {"sid": KEYID, "key": SlowKey(key.public_key()), "expires": time.time() + 600,
+                           "last_nonce": 0, "signed": 0}
+gate, results = threading.Barrier(4), []
+
+
+def race():
+    gate.wait()
+    results.append(console.verify(FakeRequest(headers), body)[0])
+
+
+racers = [threading.Thread(target=race) for _ in range(4)]
+for t in racers:
+    t.start()
+for t in racers:
+    t.join()
+check("console: of 4 copies verified at once, exactly one is accepted", results.count(True) == 1, results)
+check("console: the recorded nonce is the request's", console.sessions[KEYID]["last_nonce"] == NONCE)
 
 # ------------------------------------------------------------ the dongle demo's verifier
 server = demo.Server()
@@ -166,11 +208,13 @@ sess.sid = bytes.fromhex(KEYID)
 sess.origin = "http://localhost:8768"
 
 
-def helper_try(params):
+HELPER_LINES = ['"@method": POST', f'"@target-uri": {sess.origin}/api/transfer',
+                '"content-digest": sha-256=:AAAA:', '"content-type": application/json']
+
+
+def helper_try(params, lines=HELPER_LINES):
     sess.issued = (NONCE, NOW)
-    lines = ['"@method": POST', f'"@target-uri": {sess.origin}/api/transfer',
-             f'"@signature-params": {params}']
-    return sess._sign("\n".join(lines).encode())[0]
+    return sess._sign("\n".join([*lines, f'"@signature-params": {params}']).encode())[0]
 
 
 check("helper: signs an ordinary request", helper_try(INNER + ISSUED) == helper.OK)
@@ -179,6 +223,17 @@ check("helper: refuses a tag that looks like parameters", helper_try(INNER + HID
 check("helper: refuses nonce twice", helper_try(INNER + ';nonce="999"' + ISSUED) == helper.INVALID)
 check("helper: refuses created twice", helper_try(INNER + ISSUED + f";created={NOW}") == helper.INVALID)
 check("helper: refuses an unknown parameter", helper_try(INNER + ISSUED + ';foo="x"') == helper.INVALID)
+L = HELPER_LINES
+check("helper: refuses a base with a line the list doesn't cover",
+      helper_try(INNER + ISSUED, [*L, '"x-extra": 1']) == helper.INVALID)
+check("helper: refuses a base missing a covered line", helper_try(INNER + ISSUED, L[:3]) == helper.INVALID)
+check("helper: refuses a base out of the listed order",
+      helper_try(INNER + ISSUED, [L[1], L[0], L[2], L[3]]) == helper.INVALID)
+check("helper: refuses a second @target-uri line",
+      helper_try(INNER + ISSUED, [L[0], '"@target-uri": http://localhost:8768/a', L[1], L[3]]) == helper.INVALID)
+check("helper: refuses a component listed twice",
+      helper_try('("@method" "@method" "content-digest" "content-type")' + ISSUED,
+                 [L[0], L[0], L[2], L[3]]) == helper.INVALID)
 check("helper: refuses created as a string",
       helper_try(INNER + f';created="{NOW}";nonce="{NONCE}";keyid="{KEYID}";alg="ecdsa-p256-sha256"') == helper.INVALID)
 

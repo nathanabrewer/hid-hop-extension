@@ -162,6 +162,6 @@ def session_fields(value, components):
         raise SignatureInputError("alg must be ecdsa-p256-sha256")
     if "expires" in p:
         raise SignatureInputError("expires is not accepted: freshness comes from created")
-    if not re.fullmatch(r"[0-9]{1,10}", p["nonce"]):
-        raise SignatureInputError("nonce must be a decimal number")
+    if not re.fullmatch(r"0|[1-9][0-9]{0,9}", p["nonce"]):
+        raise SignatureInputError("nonce must be a decimal number without leading zeros")
     return label, params_text, p["keyid"], int(p["nonce"]), p["created"]

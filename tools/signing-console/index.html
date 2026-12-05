@@ -259,8 +259,21 @@ const q = new URLSearchParams(location.search);
 let mode = q.get('mode') || (location.hostname === 'localhost' ? 'helper' : 'browser');
 let card = mode === 'browser' ? browserCard : helperCard;
 const signer = () => mode === 'browser' ? 'page signer' : 'helper';
-function setMode(m) {
-  if (session) { card.call(0x06); session = null; issued = null; showSession(); }
+// Ends the session: the server is told first, with a signed request, while
+// the signer can still sign; then the signer wipes its key. After that the
+// server accepts nothing from the session, not even a request signed earlier.
+async function endSession() {
+  let told;
+  try {
+    const res = await send(await signedFetch('POST', '/api/session/close', new Uint8Array(0)));
+    told = res.json.ok ? 'The server forgot the session.' : 'The server refused the close; it forgets the session when it expires.';
+  } catch (e) { told = `The server wasn't told (${e.message}); it forgets the session when it expires.`; }
+  const [st] = await card.call(0x06);
+  session = null; issued = null; showSession();
+  return [st, told];
+}
+async function setMode(m) {
+  if (session) await endSession();
   mode = m; card = m === 'browser' ? browserCard : helperCard;
   $('mode').value = m;
   // .kv sets display:grid, which beats the hidden attribute.
@@ -335,9 +348,8 @@ $('bOpen').onclick = async () => {
 };
 
 $('bClose').onclick = async () => {
-  const [st] = await card.call(0x06);
-  exchange({ title: 'Close session', ok: st === 0, note: `The ${signer()} wiped the session key.` });
-  session = null; issued = null; showSession();
+  const [st, told] = await endSession();
+  exchange({ title: 'Close session', ok: st === 0, note: `The ${signer()} wiped the session key. ${told}` });
 };
 
 function showSession() {
@@ -447,7 +459,7 @@ document.querySelectorAll('[data-atk]').forEach(b => b.onclick = async () => {
       return exchange({ title: 'Attack: page picks its own nonce', ok: false, note: `The ${signer()} signed it (unexpected).` });
     }
     if (a === 'afterclose') {
-      await card.call(0x06); session = null; issued = null; showSession();
+      await endSession();
       try { await signedFetch('POST', '/api/transfer', new TextEncoder().encode('{"amount":1}')); }
       catch (e) { return exchange({ title: 'Attack: sign after the session closed', ok: true, note: `Refused by the ${signer()} — ${e.message}.` }); }
       return exchange({ title: 'Attack: sign after close', ok: false, note: 'Signed (unexpected).' });

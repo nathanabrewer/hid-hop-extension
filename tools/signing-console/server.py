@@ -21,6 +21,7 @@ import collections
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -44,6 +45,9 @@ ORIGIN = os.environ.get("CONSOLE_ORIGIN", f"http://localhost:{PORT}").rstrip("/"
 RP_ID = urlparse(ORIGIN).hostname
 TAG = b"hidhop-session-v1"
 MAX_SKEW_S = 300
+TTL_CAP_S = 8 * 3600       # the longest session the stick and the helpers open
+PENDING_MAX = 16           # sign-ins started and not yet finished
+PENDING_AGE_S = 120        # how long a started sign-in may take to finish
 COMPONENTS = ("@method", "@target-uri", "content-digest", "content-type")
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "reference"))
@@ -53,8 +57,8 @@ rp = Fido2Server(PublicKeyCredentialRpEntity(id=RP_ID, name="Cryptnox signing co
                  verify_origin=lambda o: o == ORIGIN)
 lock = threading.Lock()
 creds = []                 # registered FIDO2 credentials
-pending = {}               # sid -> (state, session_pub, ttl, server_nonce)
-sessions = {}              # sid -> {key, expires, last_nonce, origin, signed}
+pending = {}               # sid -> (state, session_pub, ttl, server_nonce, started)
+sessions = {}              # sid -> {sid, key, expires, last_nonce, signed}
 reg_state = {}
 ledger = {"checking": 1000, "savings": 250}
 log = collections.deque(maxlen=300)
@@ -70,6 +74,15 @@ def b64(b):
 
 def content_digest(body):
     return f"sha-256=:{b64(hashlib.sha256(body).digest())}:"
+
+
+def forget_stale():
+    """Drop expired sessions and abandoned sign-ins. Call with the lock held."""
+    now = time.time()
+    for sid in [k for k, v in sessions.items() if v["expires"] <= now]:
+        del sessions[sid]
+    for sid in [k for k, v in pending.items() if now - v[4] > PENDING_AGE_S]:
+        del pending[sid]
 
 
 def verify(handler, body):
@@ -99,6 +112,8 @@ def verify(handler, body):
         return False, checks, None
     left = s["expires"] - time.time()
     if not check("session not expired", left > 0, f"{int(left)} s left"):
+        with lock:
+            forget_stale()
         return False, checks, s
     skew = time.time() - created
     if not check("created is fresh", abs(skew) <= MAX_SKEW_S, f"{skew:+.1f} s vs server clock"):
@@ -123,7 +138,15 @@ def verify(handler, body):
         good = False
     if not check("signature verifies (ecdsa-p256-sha256)", good, "over method, URL, digest, type"):
         return False, checks, s
+    # The nonce is checked again and recorded in one step: two copies of one
+    # request arriving together must not both pass, and the recorded nonce
+    # must never go backwards. A session closed meanwhile accepts nothing.
     with lock:
+        if not check("session still open", sessions.get(keyid) is s, keyid):
+            return False, checks, s
+        if nonce <= s["last_nonce"]:
+            check("nonce increases (no replay)", False, f"{nonce} after {s['last_nonce']}")
+            return False, checks, s
         s["last_nonce"] = nonce
         s["signed"] += 1
     return True, checks, s
@@ -186,22 +209,46 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(400, {"error": "register a passkey first (step 2)"})
                 req = json.loads(body)
                 pub, sid, ttl = bytes.fromhex(req["session_pub"]), req["sid"], int(req["ttl"])
+                # The page names the session and its length, so both are checked:
+                # an ID is the signer's 8 random bytes and is used once, and the
+                # server trusts a key no longer than the signer keeps it.
+                if not (isinstance(sid, str) and re.fullmatch(r"[0-9a-f]{16}", sid)) or len(pub) != 64:
+                    return self.send(400, {"error": "sid must be 16 hex digits and session_pub 64 bytes"})
+                if not 1 <= ttl <= 0xFFFFFFFF:
+                    return self.send(400, {"error": "ttl must be 1 to 4294967295 seconds"})
                 nonce = os.urandom(32)
                 challenge = hashlib.sha256(TAG + nonce + pub + ttl.to_bytes(4, "big")).digest()
-                opts, state = rp.authenticate_begin(creds, user_verification="discouraged", challenge=challenge)
-                pending[sid] = (state, pub, ttl, nonce)
+                with lock:
+                    forget_stale()
+                    if sid in pending or sid in sessions:
+                        return self.send(409, {"error": "that session ID is already in use"})
+                    if len(pending) >= PENDING_MAX:
+                        return self.send(429, {"error": "too many sign-ins waiting; finish one first"})
+                    opts, state = rp.authenticate_begin(creds, user_verification="discouraged", challenge=challenge)
+                    pending[sid] = (state, pub, ttl, nonce, time.time())
                 note(f"session {sid}: challenge bound to its key (ttl {ttl} s)")
                 return self.send(200, {"options": dict(opts), "server_nonce": nonce.hex()})
             if self.path == "/api/session/finish":
                 req = json.loads(body)
-                state, pub, ttl, _ = pending.pop(req["sid"])
+                sid = req["sid"]
+                with lock:
+                    forget_stale()
+                    entry = pending.pop(sid, None)
+                if entry is None:
+                    return self.send(400, {"error": "no sign-in is waiting for that session"})
+                state, pub, ttl, _, _ = entry
                 rp.authenticate_complete(state, creds, AuthenticationResponse.from_dict(req["assertion"]))
                 key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + pub)
+                trusted = min(ttl, TTL_CAP_S)
                 with lock:
-                    sessions[req["sid"]] = {"key": key, "expires": time.time() + ttl, "last_nonce": 0,
-                                            "signed": 0}
-                note(f"session {req['sid']}: sign-in verified; key trusted for {ttl} s", "ok")
-                return self.send(200, {"ok": True, "expires_in": ttl})
+                    if sid in sessions:
+                        return self.send(409, {"error": "that session ID is already in use"})
+                    sessions[sid] = {"sid": sid, "key": key, "expires": time.time() + trusted,
+                                     "last_nonce": 0, "signed": 0}
+                note(f"session {sid}: sign-in verified; key trusted for {trusted} s", "ok")
+                return self.send(200, {"ok": True, "expires_in": trusted})
+            if self.path == "/api/session/close":
+                return self.protected(body, self.close_session)
             if self.path == "/api/transfer":
                 return self.protected(body, self.transfer)
             if self.path == "/api/echo":
@@ -211,6 +258,14 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # demo service: report, don't crash
             note(f"{self.path}: {type(e).__name__}: {e}", "bad")
             self.send(400, {"error": f"{type(e).__name__}: {e}"})
+
+    def close_session(self, s, body):
+        # A signed request from the session itself: after it, nothing signed
+        # earlier in the session (and not yet sent) is accepted.
+        with lock:
+            sessions.pop(s["sid"], None)
+        note(f"session {s['sid']}: closed by the page ({s['signed']} signed)", "ok")
+        return {"closed": s["sid"]}
 
     def transfer(self, s, body):
         req = json.loads(body)

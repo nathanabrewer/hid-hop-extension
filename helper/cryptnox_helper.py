@@ -382,11 +382,17 @@ class Session:
         if (fields.get("nonce") != str(nonce) or fields.get("created") != str(created)
                 or fields.get("keyid") != self.sid.hex() or fields.get("alg") != "ecdsa-p256-sha256"):
             return MISMATCH, b""
-        covered = m.group(1).split()
-        if not {'"@method"', '"@target-uri"'} <= set(covered):
+        # The base is exactly one line per covered component, in the listed
+        # order, then the parameters (RFC 9421 section 2.5): what is signed is
+        # what a verifier rebuilds, and the origin check reads the one
+        # "@target-uri" line there is.
+        covered = m.group(1).split(" ")
+        if (not all(re.fullmatch(r'"[a-z0-9@._-]+"', c) for c in covered) or len(set(covered)) != len(covered)
+                or not {'"@method"', '"@target-uri"'} <= set(covered) or len(lines) != len(covered) + 1
+                or any(not ln.startswith(c + ": ") for c, ln in zip(covered, lines))):
             return INVALID, b""
         # Only requests to the origin that opened the session.
-        target = next((ln.split(": ", 1)[1] for ln in lines if ln.startswith('"@target-uri": ')), "")
+        target = lines[covered.index('"@target-uri"')].split(": ", 1)[1]
         if not target.startswith(self.origin + "/"):
             return NOT_AUTHORIZED, b""
         der = self.key.sign(base, ec.ECDSA(hashes.SHA256()))

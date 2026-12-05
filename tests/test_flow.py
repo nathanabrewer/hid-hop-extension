@@ -156,6 +156,14 @@ def main():
     code, _ = send("/api/transfer", *sent[0])
     ok(code == 401, "replay rejected by the API")
 
+    pub = "04" * 64
+    code, r = to_api("/api/session/start", {"sid": sid, "session_pub": pub, "ttl": 900})
+    ok(code == 409, "a session ID already in use can't start another sign-in")
+    code, _ = to_api("/api/session/start", {"sid": "not-hex", "session_pub": pub, "ttl": 900})
+    ok(code == 400, "a malformed session ID is refused")
+    code, _ = to_api("/api/session/start", {"sid": "00" * 8, "session_pub": pub, "ttl": 0})
+    ok(code == 400, "a zero ttl is refused")
+
     body = b'{"amount":5,"from":"checking","to":"savings"}'
     st, h, issued2 = signed("/api/transfer", body, issued, sid)
     code, res = send("/api/transfer", b'{"amount":900,"from":"checking","to":"savings"}', h)
@@ -171,6 +179,16 @@ def main():
     code, _ = to_helper("/sess", {"h": "03" + "00" * 8}, origin="http://127.0.0.1:1")
     ok(code == 403, "another origin can't drive the session")
 
+    # A signed close: afterwards the API accepts nothing from the session,
+    # not even a request signed before it and sent later.
+    body = b'{"amount":2,"from":"checking","to":"savings"}'
+    st, banked, issued = signed("/api/transfer", body, issued, sid)
+    st, h, issued = signed("/api/session/close", b"", issued, sid)
+    code, res = send("/api/session/close", b"", h)
+    ok(code == 200 and res["result"]["closed"] == sid, "a signed close ends the session at the API")
+    code, _ = send("/api/transfer", body, banked)
+    ok(code == 401, "a request signed before the close is refused after it")
+
     # Card removal ends the session, like unplugging the dongle.
     reader.present.clear()
     session.close("card removed from the reader")
@@ -180,8 +198,9 @@ def main():
     ok(code == 409, "sign-in without a card on the reader fails cleanly")
 
     reader.present.set()
-    st, *_ = open_session()
+    st, _, fin, *_ = open_session(ttl=36000)
     ok(st == 0, "card placed again: a new sign-in opens a new session")
+    ok(fin.get("expires_in") == 8 * 3600, f"the API trusts a session key for 8 h at most ({fin.get('expires_in')} s)")
 
     code, status = http("GET", HELPER + "/status", headers={"Origin": ORIGIN})
     ok(code == 200 and status["session"] and status["card"], "/status reports card and session")

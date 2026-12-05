@@ -1,0 +1,248 @@
+<!doctype html>
+<!-- Copyright 2026 The HID-HOP authors
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="exercise-token" content="{{TOKEN}}">
+<meta name="exercise-mode" content="{{MODE}}">
+<title>HID-HOP exercises: the card path, at your desk</title>
+<style>
+  :root { color-scheme: light dark; --accent: #6b5bd6; --ok: #1f8a4c; --bad: #c0392b; --dim: #777; --line: #8884; }
+  body { font: 15px/1.5 -apple-system, system-ui, sans-serif; max-width: 920px; margin: 0 auto; padding: 24px 20px 64px; }
+  h1 { font-size: 24px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 0 0 6px; }
+  .sub { color: var(--dim); margin: 0 0 18px; }
+  section { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 12px 0; }
+  .proves { font-size: 13.5px; color: var(--dim); margin: 6px 0 0; }
+  .proves b { color: inherit; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; margin: 4px 6px 4px 0; }
+  button:disabled { background: #9994; color: #888; cursor: not-allowed; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  #guard { border-width: 2px; } #guard.blocked { border-color: var(--bad); } #guard.clear { border-color: var(--ok); }
+  #desk { display: none; background: var(--bad); color: #fff; padding: 8px 12px; border-radius: 8px; font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; margin-top: 6px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  code, .mono { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+  .out { font-family: ui-monospace, Menlo, monospace; font-size: 13px; white-space: pre-wrap; margin-top: 6px; }
+</style>
+</head>
+<body>
+<p id="desk">Desk test mode: the security-key check reads a test file, not this Mac. Not for real use.</p>
+<h1>HID-HOP exercises</h1>
+<p class="sub">Try the card path yourself: this page, the HID-HOP extension, the helper, a reader and a card.
+The times are measured here, at your desk. Everything uses invented data: no PIN is set, nothing is reset,
+no site is allowed, and the test credentials are not kept on the card.</p>
+
+<section id="guard">
+  <h2>0. Before you start: no security key on USB</h2>
+  <div id="guardText">Checking…</div>
+  <p class="proves">If the extension hands a request back, the browser's own sign-in asks every USB security key,
+  and a HID-HOP stick may then ask its paired phone. So the sign-in buttons stay off while any FIDO security key is
+  plugged into this Mac (this server reads the Mac's HID list every two seconds). Unplug it, and they come on.
+  Put <b>one card on one reader</b> at a time.</p>
+</section>
+
+<section>
+  <h2>a. Is the extension here, and which helper?</h2>
+  <table><tbody>
+    <tr><th>Extension in this browser</th><td id="ext"></td></tr>
+    <tr><th>Extension folder the browser loads</th><td id="extVersion"></td></tr>
+    <tr><th>Helper installed on this Mac</th><td id="helper"></td></tr>
+  </tbody></table>
+  <p class="proves"><b>Proves:</b> the extension is loaded in this browser and the helper is installed, at these versions.
+  <b>Doesn't prove:</b> that the two talk to each other, or that a card works. That's c and d.</p>
+</section>
+
+<section>
+  <h2>b. Which reader, which card?</h2>
+  <table><thead><tr><th>Reader</th><th>Card</th><th>ATR</th><th></th></tr></thead><tbody id="readers"></tbody></table>
+  <div class="out" id="probeOut"></div>
+  <p class="proves"><b>Proves:</b> which readers this Mac sees, whether a card is on each, and, with "Read the card",
+  what the card's FIDO applet says it can do (read-only: SELECT and GetInfo). <b>Doesn't prove:</b> that the browser
+  path works, or anything about a PIN beyond whether one is set.</p>
+</section>
+
+<section>
+  <h2>c and d. Register, then sign in, through the extension</h2>
+  <button id="reg" disabled>Register an invented test user</button>
+  <button id="signin" disabled>Sign in with it</button>
+  <div class="out" id="webauthnOut">Not run yet.</div>
+  <p class="proves">Each button asks the extension, which opens its own small window: choose <b>Use card</b> there.
+  <b>Proves:</b> the whole path works, from this page through the extension, the helper and the reader to the card,
+  and back; the sign-in signature is checked here against the key the card made at registration.
+  The time runs from your click on this page to the answer, so <b>it includes the small window and your click in it</b>.
+  <b>Doesn't prove:</b> PIN handling, passkeys kept on the card, other sites' policies, or other browsers.
+  If the browser's own sign-in sheet appears instead, cancel it: the extension handed the request back, and that
+  is itself the result.</p>
+</section>
+
+<section>
+  <h2>e. Again on the other reader</h2>
+  <p>Move the card (or the other card) to the other reader, wait for b to show it, and run c and d again.</p>
+  <table><thead><tr><th>When</th><th>Exercise</th><th>Reader with a card</th><th>Time</th><th>Result</th></tr></thead><tbody id="runs"></tbody></table>
+</section>
+
+<section>
+  <h2>Card only, without the browser</h2>
+  <p>"Time the card" in b registers and signs in for an invented site straight over PC/SC, the way the figures below were made.</p>
+  <div class="out" id="cardOut"></div>
+  <p class="proves"><b>Proves:</b> how fast this card answers on this reader. <b>Doesn't prove:</b> anything about the
+  extension or the browser; no window, no click.</p>
+</section>
+
+<section>
+  <h2>Measured on our hardware</h2>
+  <table>
+    <thead><tr><th>Card</th><th>Reader</th><th>Register</th><th>Sign in</th><th>Measured</th><th>How</th></tr></thead>
+    <tbody>
+      <tr><td>Cryptnox FIDO2 card</td><td>Cryptnox NFC reader</td><td>193 ms</td><td>123 ms</td><td>2026-11-10</td><td>card time over PC/SC, our tools; from the project's notes</td></tr>
+      <tr><td>Cryptnox FIDO2 card</td><td>ACS ACR122U</td><td>744 ms</td><td>294 ms</td><td>2026-11-10</td><td>same</td></tr>
+      <tr><td>JCOP4 card + FIDO2Applet 2.5.0</td><td>Cryptnox NFC reader</td><td>417 ms</td><td>680 ms</td><td>2026-12-02</td><td>card time over PC/SC, <code>scripts/javacard_check.py --roundtrip</code></td></tr>
+    </tbody>
+  </table>
+  <p class="proves">Card time only: no browser, no window. The runs on this page are measured today, here.</p>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const TOKEN = document.querySelector('meta[name="exercise-token"]').content;
+if (document.querySelector('meta[name="exercise-mode"]').content === 'desk') $('desk').style.display = 'block';
+let state = null, credential = null, readersShown = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? { headers: { 'X-Exercise-Token': TOKEN } }
+    : { method: 'POST', headers: { 'X-Exercise-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error('server said ' + r.status);
+  return r.json();
+}
+const text = (el, s, cls) => { el.textContent = s; el.className = (el.className.replace(/\b(ok|bad)\b/g, '') + ' ' + (cls || '')).trim(); };
+const ours = () => navigator.credentials && navigator.credentials.__cryptnox === true;
+const safe = () => !!state && Array.isArray(state.fido) && state.fido.length === 0;
+const cardReader = () => { const on = ((state && state.pcsc.readers) || []).filter(r => r.card); return on.length === 1 ? on[0].name : on.length ? 'more than one' : 'none'; };
+
+async function refresh() {
+  try { state = await api('/api/state'); } catch (e) { state = null; }
+  const g = $('guard');
+  if (!state) { g.className = 'blocked'; text($('guardText'), 'This page cannot reach its server, so the sign-in buttons stay off.', 'bad'); }
+  else if (state.fido === null) { g.className = 'blocked'; text($('guardText'), "The Mac's HID list couldn't be read, so the sign-in buttons stay off.", 'bad'); }
+  else if (state.fido.length) { g.className = 'blocked'; text($('guardText'), 'Unplug first: ' + state.fido.join(', ') + '. The sign-in buttons stay off while it is plugged in.', 'bad'); }
+  else { g.className = 'clear'; text($('guardText'), 'No FIDO security key on USB. Good to go.', 'ok'); }
+  text($('ext'), ours() ? 'yes (navigator.credentials.__cryptnox)' : 'not found: the sign-in buttons stay off', ours() ? 'ok' : 'bad');
+  text($('extVersion'), state && state.extension ? state.extension : 'unknown');
+  text($('helper'), state && state.helper ? state.helper : 'not installed', state && state.helper ? '' : 'bad');
+  const pcsc = state ? state.pcsc : { readers: [] };
+  const go = safe() && ours();
+  $('reg').disabled = !go;
+  $('signin').disabled = !go || !credential;
+  // Redrawn only when the readers change, so a button isn't replaced under a click.
+  if (JSON.stringify(pcsc) === readersShown) return;
+  readersShown = JSON.stringify(pcsc);
+  const rows = $('readers'); rows.textContent = '';
+  if (pcsc.off) rows.innerHTML = '<tr><td colspan="4">Card reading is off in this run.</td></tr>';
+  else if (pcsc.error) rows.innerHTML = '<tr><td colspan="4"></td></tr>', rows.querySelector('td').textContent = pcsc.error;
+  else if (!pcsc.readers.length) rows.innerHTML = '<tr><td colspan="4">No reader found.</td></tr>';
+  for (const r of pcsc.readers || []) {
+    const tr = document.createElement('tr');
+    for (const v of [r.name, r.card ? 'yes' : 'no', r.atr ? r.atr + (r.says ? '  (' + r.says + ')' : '') : '']) {
+      const td = document.createElement('td'); td.textContent = v; if (v === r.atr) td.className = 'mono'; tr.append(td);
+    }
+    const td = document.createElement('td');
+    for (const [label, path] of [['Read the card', '/api/probe'], ['Time the card', '/api/cardtime']]) {
+      const b = document.createElement('button'); b.textContent = label; b.disabled = !r.card;
+      b.onclick = () => cardCall(path, r.name, path === '/api/probe' ? $('probeOut') : $('cardOut')); td.append(b);
+    }
+    tr.append(td); rows.append(tr);
+  }
+}
+
+async function cardCall(path, reader, out) {
+  out.textContent = 'Asking the card on ' + reader + '…';
+  try { const r = await api(path, { reader }); out.textContent = reader + ': ' + JSON.stringify(r, null, 1); }
+  catch (e) { out.textContent = String(e); }
+}
+
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+function log(exercise, ms, result, cls) {
+  const tr = document.createElement('tr');
+  for (const v of [new Date().toLocaleTimeString(), exercise, cardReader(), ms == null ? '' : Math.round(ms) + ' ms', result]) {
+    const td = document.createElement('td'); td.textContent = v; tr.append(td);
+  }
+  if (cls) tr.lastChild.className = cls;
+  $('runs').prepend(tr);
+}
+
+// A DER ECDSA signature as WebCrypto wants it: r and s, 32 bytes each.
+function derToRaw(der) {
+  const d = new Uint8Array(der); let i = 2;
+  const part = () => { const len = d[i + 1]; let v = d.slice(i + 2, i + 2 + len); i += 2 + len;
+    while (v.length > 32 && v[0] === 0) v = v.slice(1); const out = new Uint8Array(32); out.set(v, 32 - v.length); return out; };
+  const r = part(), s = part(); const raw = new Uint8Array(64); raw.set(r); raw.set(s, 32); return raw;
+}
+
+async function stillSafe() {
+  await refresh();
+  if (!safe() || !ours()) { text($('webauthnOut'), 'Stopped: ' + $('guardText').textContent, 'bad'); return false; }
+  return true;
+}
+
+$('reg').onclick = async () => {
+  if (!(await stillSafe())) return;
+  text($('webauthnOut'), 'Waiting for the small window: choose Use card.');
+  const t0 = performance.now();
+  try {
+    const c = await navigator.credentials.create({ publicKey: {
+      rp: { id: 'localhost', name: 'HID-HOP exercises' },
+      user: { id: rnd(16), name: 'exercise-user-' + hex(rnd(3)), displayName: 'Exercise user' },
+      challenge: rnd(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 60000, attestation: 'none',
+      authenticatorSelection: { authenticatorAttachment: 'cross-platform', residentKey: 'discouraged', requireResidentKey: false, userVerification: 'discouraged' } } });
+    const ms = performance.now() - t0;
+    const pub = c.response.getPublicKey ? c.response.getPublicKey() : null;
+    credential = { id: c.rawId, pub };
+    const transports = (c.response.getTransports ? c.response.getTransports().join(', ') : '') || 'none reported';
+    text($('webauthnOut'), `Registered in ${Math.round(ms)} ms (transports: ${transports}; credential ${hex(c.rawId).slice(0, 16)}…).`, 'ok');
+    log('c. register', ms, 'registered', 'ok');
+  } catch (e) {
+    const ms = performance.now() - t0;
+    text($('webauthnOut'), `Not registered after ${Math.round(ms)} ms: ${e.name}: ${e.message}`, 'bad');
+    log('c. register', ms, e.name, 'bad');
+  }
+  refresh();
+};
+
+$('signin').onclick = async () => {
+  if (!credential || !(await stillSafe())) return;
+  text($('webauthnOut'), 'Waiting for the small window: choose Use card.');
+  const challenge = rnd(32), t0 = performance.now();
+  try {
+    const a = await navigator.credentials.get({ publicKey: { challenge, rpId: 'localhost', timeout: 60000, userVerification: 'discouraged',
+      allowCredentials: [{ type: 'public-key', id: credential.id }] } });
+    const ms = performance.now() - t0;
+    let verdict = 'signature not checked (no public key from registration)';
+    if (credential.pub) {
+      const cd = JSON.parse(new TextDecoder().decode(a.response.clientDataJSON));
+      const authData = new Uint8Array(a.response.authenticatorData);
+      const rpHash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('localhost')));
+      const key = await crypto.subtle.importKey('spki', credential.pub, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      const signed = new Uint8Array([...authData, ...new Uint8Array(await crypto.subtle.digest('SHA-256', a.response.clientDataJSON))]);
+      const good = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, derToRaw(a.response.signature), signed);
+      const fits = cd.type === 'webauthn.get' && cd.origin === location.origin && authData.slice(0, 32).every((b, i) => b === rpHash[i]) && (authData[32] & 1);
+      verdict = good && fits ? 'signature verified against the registered key' : 'SIGNATURE DID NOT CHECK OUT';
+    }
+    const ok = verdict.startsWith('signature verified');
+    text($('webauthnOut'), `Signed in in ${Math.round(ms)} ms: ${verdict}.`, ok ? 'ok' : 'bad');
+    log('d. sign in', ms, verdict, ok ? 'ok' : 'bad');
+  } catch (e) {
+    const ms = performance.now() - t0;
+    text($('webauthnOut'), `Not signed in after ${Math.round(ms)} ms: ${e.name}: ${e.message}`, 'bad');
+    log('d. sign in', ms, e.name, 'bad');
+  }
+  refresh();
+};
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

@@ -146,7 +146,7 @@ type it. It never holds a password and never fills a page.
 | `helper/` | the earlier Python helper: the same card operations plus the phone relay, and a localhost helper for the signing console |
 | `packaging/` | the installer: `build_pkg.sh`, its post-install script and `uninstall.sh` |
 | `scripts/` | card tools: `probe_card.py`, `card_survey.py`, `javacard_check.py`, `card_pin.py`; `install_native_host.sh` for development |
-| `tools/` | `signing-console/` (RFC 9421 request signing with a card-opened session), `webauthn-testbench/`, `card-on-phone/` |
+| `tools/` | `signing-console/` (RFC 9421 request signing with a card-opened session), `card-on-phone/` |
 | `tests/` | the tests below |
 | `docs/` | what the Cryptnox card can do, FIDO2 on a blank Java Card, the virtual-HID research, how password managers hook WebAuthn, and the [research](docs/card-research.md) the project started from |
 | `reference/` | the dongle's continuous-signing design |

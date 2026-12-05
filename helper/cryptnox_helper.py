@@ -368,7 +368,16 @@ class Session:
         m = re.fullmatch(r'\(([^)]*)\)((?:;[a-z]+=(?:"[^"]*"|\d+))*)', params)
         if not m:
             return INVALID, b""
-        fields = {k: q or d for k, q, d in re.findall(r';([a-z]+)=(?:"([^"]*)"|(\d+))', m.group(2))}
+        pairs = re.findall(r';([a-z]+)=(?:"([^"]*)"|(\d+))', m.group(2))
+        fields = {k: q or d for k, q, d in pairs}
+        # As the stick does: each name once (verifiers differ on which of two
+        # copies they read), only the names checked here, created an integer
+        # and the rest strings (RFC 9421 section 2.3). A tag is a plain label,
+        # so it can't look like parameter syntax to anyone.
+        if (len(fields) != len(pairs) or not set(fields) <= {"created", "nonce", "keyid", "alg", "tag"}
+                or any((k == "created") != (d != "") for k, _, d in pairs)
+                or ("tag" in fields and not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", fields["tag"]))):
+            return INVALID, b""
         nonce, created = self.issued
         if (fields.get("nonce") != str(nonce) or fields.get("created") != str(created)
                 or fields.get("keyid") != self.sid.hex() or fields.get("alg") != "ecdsa-p256-sha256"):

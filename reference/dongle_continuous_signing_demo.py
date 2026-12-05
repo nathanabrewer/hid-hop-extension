@@ -34,6 +34,8 @@ from fido2.hid import CtapHidDevice
 from fido2.server import Fido2Server
 from fido2.webauthn import PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity
 
+from signature_input import SignatureInputError, parse_signature, session_fields
+
 RP_ID = "app.hidhop.test"
 ORIGIN = "https://app.hidhop.test"
 TAG = b"hidhop-session-v1"
@@ -118,12 +120,12 @@ class Server:
 
     def handle(self, req):
         """Verify one signed request; returns (accepted, reason)."""
-        sig_input = req["headers"]["signature-input"]
-        label, params = sig_input.split("=", 1)
-        fields = dict(p.split("=", 1) for p in params.split(";")[1:])
-        keyid = fields["keyid"].strip('"')
-        nonce = int(fields["nonce"].strip('"'))
-        created = int(fields["created"])
+        # Read by the structured-field rules the dongle used (signature_input.py).
+        try:
+            label, params, keyid, nonce, created = session_fields(req["headers"]["signature-input"], COMPONENTS)
+            sig = parse_signature(req["headers"]["signature"], label)
+        except SignatureInputError as e:
+            return False, f"Signature-Input refused: {e}"
         sess = self.sessions.get(keyid)
         if not sess:
             return False, "unknown session"
@@ -136,7 +138,8 @@ class Server:
         if req["headers"]["content-digest"] != content_digest(req["body"]):
             return False, "body doesn't match content-digest"
         base = signature_base(req, params)
-        sig = base64.b64decode(req["headers"]["signature"].split("=:", 1)[1].rstrip(":"))
+        if len(sig) != 64:
+            return False, "bad signature"
         der = encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big"))
         try:
             sess["key"].verify(der, base.encode(), ec.ECDSA(hashes.SHA256()))

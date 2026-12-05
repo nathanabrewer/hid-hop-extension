@@ -21,6 +21,7 @@ import collections
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,6 +46,8 @@ TAG = b"hidhop-session-v1"
 MAX_SKEW_S = 300
 COMPONENTS = ("@method", "@target-uri", "content-digest", "content-type")
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent / "reference"))
+from signature_input import SignatureInputError, parse_signature, session_fields  # noqa: E402
 
 rp = Fido2Server(PublicKeyCredentialRpEntity(id=RP_ID, name="Cryptnox signing console"),
                  verify_origin=lambda o: o == ORIGIN)
@@ -69,17 +72,6 @@ def content_digest(body):
     return f"sha-256=:{b64(hashlib.sha256(body).digest())}:"
 
 
-def parse_signature_input(value):
-    """`sig1=(...);k=v;...` -> (label, params string, {k: v})."""
-    label, params = value.split("=", 1)
-    inner_end = params.index(")") + 1
-    fields = {}
-    for part in params[inner_end:].split(";")[1:]:
-        k, v = part.split("=", 1)
-        fields[k] = v.strip('"')
-    return label, params, fields
-
-
 def verify(handler, body):
     """Returns (ok, checks, session) for a signed request."""
     checks = []
@@ -89,13 +81,15 @@ def verify(handler, body):
         return ok
 
     h = handler.headers
-    sig_input, sig = h.get("Signature-Input"), h.get("Signature")
-    if not check("signature headers present", sig_input and sig):
+    inputs, sigs = h.get_all("Signature-Input") or [], h.get_all("Signature") or []
+    if not check("signature headers present, once each", len(inputs) == 1 and len(sigs) == 1):
         return False, checks, None
+    # Values are read by the structured-field rules the signer used; see
+    # reference/signature_input.py for why splitting on ";" is not enough.
     try:
-        label, params, fields = parse_signature_input(sig_input)
-        keyid, nonce, created = fields["keyid"], int(fields["nonce"]), int(fields["created"])
-    except (ValueError, KeyError) as e:
+        label, params, keyid, nonce, created = session_fields(inputs[0], COMPONENTS)
+        raw = parse_signature(sigs[0], label)
+    except SignatureInputError as e:
         check("Signature-Input parses", False, str(e))
         return False, checks, None
     check("Signature-Input parses", True, f"keyid {keyid}, nonce {nonce}")
@@ -120,7 +114,8 @@ def verify(handler, body):
             "content-digest": h.get("Content-Digest"), "content-type": h.get("Content-Type", "")}
     base = "\n".join(f'"{c}": {comp[c]}' for c in COMPONENTS) + f'\n"@signature-params": {params}'
     try:
-        raw = base64.b64decode(sig.split("=:", 1)[1].rstrip(":"))
+        if len(raw) != 64:
+            raise ValueError("an ecdsa-p256-sha256 signature is 64 bytes")
         der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
         s["key"].verify(der, base.encode(), ec.ECDSA(hashes.SHA256()))
         good = True

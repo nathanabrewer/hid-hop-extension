@@ -149,7 +149,7 @@ type it. It never holds a password and never fills a page.
 | `tools/` | `signing-console/` (RFC 9421 request signing with a card-opened session), `card-on-phone/`, `exercises/` (try the card path at your desk, with live timings: `.venv/bin/python tools/exercises/server.py`, then http://localhost:18788/) |
 | `tests/` | the tests below |
 | `docs/` | what the Cryptnox card can do, FIDO2 on a blank Java Card, the virtual-HID research, how password managers hook WebAuthn, and the [research](docs/card-research.md) the project started from |
-| `reference/` | the dongle's continuous-signing design |
+| `reference/` | the dongle's continuous-signing design and demo; `signature_input.py`, the strict Signature-Input reader both reference verifiers use |
 
 ## Development
 
@@ -159,6 +159,7 @@ swift run hidhop-host --status                # which reader and card this Mac s
 
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python tests/test_flow.py           # the localhost helper's session rules, software card (ports 8767/8768)
+.venv/bin/python tests/signature_params_test.py   # signature parameters read as the signer read them
 .venv/bin/python tests/dongle_link_test.py    # the relay accepts one line shape and nothing else
 node tests/hopctx_test.js                     # the relay message format against an independent vector
 ```

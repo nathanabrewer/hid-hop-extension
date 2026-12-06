@@ -6,9 +6,9 @@
 A quoted tag such as "x;created=1999999999;nonce=4000000000" is one string to
 the stick and the helpers. A verifier that split the parameters on ";" would
 read the caller's nonce and time from it while the signature still verified.
-This checks the shared parser, both reference verifiers (the signing console's
-server and the dongle demo) and the Python helper's signing rules, with an
-invented session key. Desktop only: no card, dongle or browser.
+This checks the shared parser, the signing console's server (its reference
+verifier) and the Python helper's signing rules, with an invented session
+key. Desktop only: no card, dongle or browser.
 
     .venv/bin/python tests/signature_params_test.py
 """
@@ -38,7 +38,6 @@ def load(name, path):
 
 
 console = load("console_server", ROOT / "tools/signing-console/server.py")
-demo = load("demo", ROOT / "reference/dongle_continuous_signing_demo.py")
 helper = load("cryptnox_helper", ROOT / "helper/cryptnox_helper.py")
 
 failures = 0
@@ -113,14 +112,21 @@ class FakeRequest:
             self.headers[k] = v
 
 
+def console_session(public_key):
+    """A session past its clock check, with created on this computer's clock
+    (the offset maps wall-clock seconds onto the server's monotonic clock)."""
+    now = time.monotonic()
+    return {"sid": KEYID, "key": public_key, "expires": now + 600, "offset": now - time.time(),
+            "clock_token": None, "clock_at": now, "last_used": now, "last_nonce": 0, "signed": 0}
+
+
 def console_try(params, extra=(), sig_label="sig1", input_label="sig1"):
     body = b'{"to":"savings","amount":5}'
     digest = console.content_digest(body)
     comp = {"@method": "POST", "@target-uri": console.ORIGIN + FakeRequest.path,
             "content-digest": digest, "content-type": "application/json"}
     base = "\n".join(f'"{c}": {comp[c]}' for c in console.COMPONENTS) + f'\n"@signature-params": {params}'
-    console.sessions[KEYID] = {"sid": KEYID, "key": key.public_key(), "expires": time.time() + 600,
-                               "last_nonce": 0, "signed": 0}
+    console.sessions[KEYID] = console_session(key.public_key())
     headers = [("Signature-Input", f"{input_label}={params}"), ("Signature", f"{sig_label}=:{sign(key, base)}:"),
                ("Content-Digest", digest), ("Content-Type", "application/json"), *extra]
     ok, checks, _ = console.verify(FakeRequest(headers), body)
@@ -161,8 +167,7 @@ params = INNER + ISSUED
 base = "\n".join(f'"{c}": {comp[c]}' for c in console.COMPONENTS) + f'\n"@signature-params": {params}'
 headers = [("Signature-Input", f"sig1={params}"), ("Signature", f"sig1=:{sign(key, base)}:"),
            ("Content-Digest", digest), ("Content-Type", "application/json")]
-console.sessions[KEYID] = {"sid": KEYID, "key": SlowKey(key.public_key()), "expires": time.time() + 600,
-                           "last_nonce": 0, "signed": 0}
+console.sessions[KEYID] = console_session(SlowKey(key.public_key()))
 gate, results = threading.Barrier(4), []
 
 
@@ -179,31 +184,11 @@ for t in racers:
 check("console: of 4 copies verified at once, exactly one is accepted", results.count(True) == 1, results)
 check("console: the recorded nonce is the request's", console.sessions[KEYID]["last_nonce"] == NONCE)
 
-# ------------------------------------------------------------ the dongle demo's verifier
-server = demo.Server()
-
-
-def demo_try(params):
-    req = demo.make_request(5)
-    base = demo.signature_base(req, params)
-    server.sessions[KEYID] = {"key": key.public_key(), "expires": time.time() + 600, "last_nonce": 0}
-    req["headers"]["signature-input"] = f"sig1={params}"
-    req["headers"]["signature"] = f"sig1=:{sign(key, base)}:"
-    accepted, why = server.handle(req)
-    return accepted, why, server.sessions[KEYID]["last_nonce"]
-
-
-accepted, why, last = demo_try(INNER + HIDDEN)
-check("demo: the hidden-parameter request verifies and acts on the issued nonce", accepted and last == NONCE,
-      f"{why}, last nonce {last}")
-accepted, why, _ = demo_try(INNER + f';nonce="999"' + ISSUED)
-check("demo: a signed request with nonce twice is refused", not accepted, why)
-accepted, why, last = demo_try(INNER + ISSUED)
-check("demo: an ordinary signed request still verifies", accepted and last == NONCE, why)
-
 # ------------------------------------------------------------ the Python helper's signing rules
 sess = helper.Session()
 sess.key = ec.generate_private_key(ec.SECP256R1())
+_n = sess.key.public_key().public_numbers()
+sess.pub = _n.x.to_bytes(32, "big") + _n.y.to_bytes(32, "big")
 sess.sid = bytes.fromhex(KEYID)
 sess.origin = "http://localhost:8768"
 
@@ -213,7 +198,7 @@ HELPER_LINES = ['"@method": POST', f'"@target-uri": {sess.origin}/api/transfer',
 
 
 def helper_try(params, lines=HELPER_LINES):
-    sess.issued = (NONCE, NOW)
+    sess.issued = (NONCE, NOW, time.monotonic())
     return sess._sign("\n".join([*lines, f'"@signature-params": {params}']).encode())[0]
 
 

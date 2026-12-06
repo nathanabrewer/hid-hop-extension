@@ -1,135 +1,151 @@
-# Continuous request signing: design
+# Signing sessions on the card path: protocol v2
 
-Status: design, 2026-11-08. Nothing here is built yet.
+Status: experiment. The helper (`helper/cryptnox_helper.py`, `/sess`) and the
+signing console (`tools/signing-console/`) speak protocol v2, checked against a
+software card (`tests/test_flow.py`). Protocol v1 opened a session with a real
+Cryptnox card in Chrome on 2026-11-09; v2 has not run on a real card yet.
+
+This is the HID-HOP dongle's signing-session protocol, byte for byte, so the
+console only swaps its transport. The dongle's own design, with its log, its
+transports and what its hardware adds, is `docs/continuous-signing-design.md`
+in the `hid-hop-firmware` repository; this note keeps to what the card path
+does.
 
 ## 1. Goal
 
-A web application we control signs **every API request** with a key held in
-the HID-HOP dongle, after one FIDO2 sign-in. The server can then tell that
-each request came from the dongle, in order, while the sign-in was valid. A
-stolen cookie or bearer token is useless on its own, because each request
-needs a fresh dongle signature.
-
-This is the hardware equivalent of Device Bound Session Credentials: the
-session key is generated in the dongle and cannot leave it.
-
-Non-goals: signing for arbitrary websites. A session belongs to one origin and
-one sign-in.
+A web application signs every API request (RFC 9421, `ecdsa-p256-sha256`)
+with a session key, after one FIDO2 sign-in with the card. The server can tell
+that each request was signed in that session, in order, while the sign-in was
+valid. A stolen cookie or bearer token is useless on its own.
 
 ## 2. Flow
 
 ```
-page                     dongle (WebHID)              server
- |-- SESSION_PREPARE ------>|  new P-256 session key      |
- |<-- session_pub, sid -----|  (inactive)                 |
- |-- start(session_pub, ttl) -------------------------->  |
- |<-- server_nonce ------------------------------------   |
- |   challenge = SHA-256("hidhop-session-v1" || server_nonce || session_pub || ttl)
- |-- WebAuthn get(challenge) --> (FIDO2 over USB HID; one button press)
- |<-- assertion (authData, sig, clientDataJSON)          |
- |-- SESSION_ACTIVATE(clientDataJSON, server_nonce, ttl) ->|
- |       dongle checks SHA-256(clientDataJSON) is the clientDataHash it signed
- |       last, with UP, within 60 s; challenge matches; type is webauthn.get;
- |       records origin; session active until min(ttl, cap)
- |-- assertion + session_pub ------------------------->  |  verifies assertion
- |                                                      |  with the registered
- |                                                      |  credential, recomputes
- |                                                      |  challenge: trusts
- |                                                      |  session_pub until ttl
- |== per request ==========================================================
- |-- SIGN_BEGIN ----------->|  nonce = counter, created = dongle clock
- |<-- nonce, created, keyid |
- |   page builds the RFC 9421 signature base with those exact params
- |-- SIGN_DATA (chunks) ---->|  streaming SHA-256
- |-- SIGN_FINISH ---------->|  checks the "@signature-params" line carries the
- |<-- signature (r||s) -----|  issued nonce/created/keyid, alg ecdsa-p256-sha256
- |-- request + Signature-Input + Signature -----------> |  verifies, requires
-                                                         nonce > last nonce
+page                        helper (/sess)                      server
+ |-- PREPARE -------------->|  new P-256 session key; sid = SHA-256(pub)[0..8]
+ |<-- sid, pub -------------|
+ |-- start(session_pub, ttl) --------------------------------------->|
+ |<-- server_nonce, server_time, sid ---------------------------------|
+ |   challenge = SHA-256("hidhop-session-v2" || server_nonce || pub
+ |                       || ttl u32 BE || server_time u64 BE)
+ |-- sign-in with the card (/webauthn/get, challenge) ->|  card on the reader = presence
+ |-- ACTIVATE(server_nonce, ttl, server_time, page_secret, clientDataJSON) ->|
+ |       helper checks: the client data is what the card signed for this
+ |       origin in the last 60 s, with presence; the challenge commits to
+ |       this key, ttl and server_time; type webauthn.get; not cross-origin
+ |<-- expires_in, helper_half, origin
+ |   handle = SHA-256("hidhop-session-v2-handle" || page_secret || helper_half)[0..16]
+ |-- finish(session_pub, assertion) -------------------------------->|  verifies the sign-in,
+ |<-- clock_token -----------------------------------------------------|  recomputes the challenge
+ |-- the clock check: a signed POST /api/session/clock, tag=clock_token ->|  takes the clock offset
+ |== per request ======================================================
+ |-- SIGN(handle, signature base) ->|  checks the base carries the nonce,
+ |<-- r||s, next nonce, next created |  created and keyid it issued
+ |-- request + Signature-Input + Signature ------------------------->|  verifies; nonce > last
 ```
 
-## 3. What the dongle enforces
+## 3. Frames
 
-- **No session without a real sign-in.** Activation needs the client data the
-  dongle actually signed, with user presence, in the last 60 seconds, and its
-  challenge must commit to this session key. A page can't open a session by
-  itself, and can't reuse someone else's assertion.
-- **One origin per session.** Taken from the client data. Requests are signed
-  only for the session that page opened. (The page origin is what the browser
-  put in client data; the dongle trusts the browser for it, the same way FIDO2
-  does.)
-- **Its own nonce and time.** The nonce is a per-session counter starting at 1.
-  `created` is the dongle's clock (from the phone's time anchor). If there is no
-  anchor in this power session, the host's time is accepted, but only if it
-  never goes backwards. The dongle refuses to sign a base whose parameters
-  differ from what it issued.
-- **Limits.** The time limit is capped (default 15 minutes, at most 8 hours).
-  There's an optional request-count cap. A button press, unplugging or
-  SESSION_CLOSE ends it. Only one session at a time in the prototype.
-- **The session key never leaves.** It's generated in RAM per session and
-  wiped on close. Later it moves into the ATECC608B.
+Status byte first in every answer. The same frames as the dongle's.
 
-## 4. What the server does
+| Op | Request | Answer (after the status byte) |
+|---|---|---|
+| 0x01 PREPARE | (empty) | sid[8] pub[64] |
+| 0x02 ACTIVATE | nlen u8, server_nonce[nlen] (16 to 64 bytes), ttl_s u32 LE, server_time_s u64 LE, page_secret[16], clientDataJSON | expires_in_s u32 LE, helper_half[16], origin |
+| 0x03 BEGIN | handle[16] | nonce u32 LE, created u64 LE, sid[8] |
+| 0x04 DATA, 0x05 FINISH | handle[16], ... | the helper has neither: 0x01 (SIGN takes the whole base) |
+| 0x06 CLOSE | handle[16] | (empty) |
+| 0x07 INFO | handle[16] | active u8, expires_in_s u32 LE, signed u32 LE, origin |
+| 0x08 SIGN | handle[16], base | r‖s[64], next nonce u32 LE, next created u64 LE |
 
-- Registers the user's FIDO2 credential normally (the existing passkey).
-- `start`: returns a random `server_nonce` bound to `session_pub` and `ttl`.
-- After the assertion: verifies it with the registered credential (RP ID,
-  origin, UP, signCount if used). Recomputes the challenge from
-  `server_nonce || session_pub || ttl`, then stores
-  `{sid, session_pub, expires, last_nonce = 0}`.
-- Each request: verifies the RFC 9421 signature (`ecdsa-p256-sha256`, covered
-  components at least `@method @target-uri content-digest` and `created`,
-  `nonce`, `keyid`). Requires `nonce > last_nonce` and `created` within a
-  small window, and that the session hasn't expired. Then updates
-  `last_nonce`.
+Statuses: 0x00 ok, 0x01 invalid, 0x02 no session, 0x03 not authorized,
+0x04 expired, 0x05 parameters mismatch, 0x06 too long, 0x07 clock, 0x08
+random, 0x09 no card on the reader (the dongle uses 0x09 for its log), 0x0A
+issued values too old.
 
-## 5. Audit log
+Shared vectors, which the dongle, the helper, the console's server and its
+page all compute: server_nonce 00..0f, pub 40..7f, ttl 900, server_time
+1767225600 give the challenge
+`47d5db0c44bf2d0843db295047525ccf2d42c46c262680b60b94fba3c7f1dd81`;
+page_secret a0..af and half b0..bf give the handle
+`de4b9d57e7d0d006b5b40c5568a95364`.
 
-One record per session, not per request, so the 64-entry ring doesn't fill
-up: origin, opened (dongle time), closed, number of signatures, how it ended.
-The phone syncs it like sign-ins.
+## 4. What the helper enforces
 
-## 6. Transports
+- **No session without a real sign-in.** ACTIVATE needs the client data the
+  card signed through this helper, for the same origin, with presence, in the
+  last 60 seconds, and one sign-in opens one session.
+- **The server's time is the session's clock.** Every `created` is the
+  server_time the challenge commits to, plus whole seconds of the helper's
+  monotonic clock since ACTIVATE. Nothing the page sends later moves it. A
+  host that passes another server_time changes the challenge, and the
+  server's check of the sign-in then fails. A server_time outside 1 to
+  999999999999999 (an RFC 8941 integer) is refused with 0x07.
+- **A handle only the opener holds.** The page sends a fresh 16-byte secret
+  in ACTIVATE (one repeated byte, such as zeros, is refused with 0x01); the
+  helper answers with its own half, a hash of 32 bytes from the system
+  generator, never raw generator output. Every later message starts with
+  the handle, compared in constant time. A wrong, short or missing handle
+  while a session is open ends that session and gets 0x02, the same answer
+  as when no session is open, so the sender learns nothing. The handle is
+  never logged, and its buffer is overwritten when the session ends.
+- **Its own nonce and time.** The nonce is a per-session counter from 1. The
+  helper refuses a base whose parameters differ from what it issued, and
+  signs issued values only within 5 seconds of issuing them (0x0A, after
+  which the page asks again with BEGIN). Each signing attempt spends the
+  issued values, whatever its outcome.
+- **One origin.** Only requests whose `@target-uri` is on the origin that
+  opened the session are signed, and a message whose Origin header names
+  another origin is refused. (A local program can send any Origin header; the
+  handle, not the header, is what keeps it out of the session.)
+- **Ends.** Lifting the card off the reader, the time limit (at most 8
+  hours), CLOSE, a message without the handle, or a new PREPARE (logged as
+  "replaced") ends the session. Its key and handle are not reused.
+- **The generator.** Every draw for a session key and for the helper's half
+  passes a draw check across sessions: a draw of one repeated byte, or one
+  whose first 16 bytes repeat any of the last 64, fails it, and nothing more
+  is drawn until the helper restarts. A signature whose r repeats one of the
+  last 64, or equals the session key's own x, is not sent (0x08) and ends
+  the session. A failed draw at ACTIVATE opens nothing and drops the
+  prepared key.
+- **What it shows.** `GET /status` tells an allowed page only whether a
+  session is open. The session's details go only to the page holding its
+  handle (INFO).
 
-1. **Prototype: USB serial (JSONL)**, driven by a Python demo that plays the
-   browser (python-fido2 for WebAuthn) and the server. Proves the protocol.
-2. **WebHID:** a 5th, vendor-defined HID interface (usage page 0xFF00) for
-   Chrome/Edge pages. Browsers block FIDO and keyboard collections in WebHID,
-   so it needs its own interface. It carries the same messages. WebUSB is
-   possible but needs a vendor-class interface and WinUSB descriptors on
-   Windows, for no gain over WebHID.
-3. **iOS:** the same messages over the BLE command link, for a native app.
+## 5. What the server does
 
-## 7. Limits to state plainly
+- `start` returns `server_nonce` and `server_time` (its own clock, whole
+  seconds) and remembers both with the key and ttl. The session id is the
+  server's own, derived from the key.
+- After the sign-in: verifies the assertion and recomputes the challenge from
+  what it stored, within 120 seconds of the start; then trusts the key for
+  at most 8 hours and hands out a clock token.
+- The clock check: the session's first signed request must carry
+  `tag="<clock_token>"` and arrive within 5 seconds of the token. The offset
+  between the session's clock and the server's is taken from it. Before it,
+  every other request is refused; a late one makes the server forget the
+  session.
+- Each later request: `created` at most 300 seconds old and at most 5 seconds
+  ahead, both allowing for 600 ppm of clock drift since the clock check, in
+  the direction that refuses more; a verified request further ahead makes the
+  server forget the session. `expires` is refused: freshness comes from
+  `created`. The nonce must rise. A session idle for 10 minutes is forgotten.
+- Every interval is measured on the server's monotonic clock.
 
-- While a session is open, the dongle signs whatever that origin's page asks,
-  with no press per request. That's what "continuous" means; the time limit,
-  the single origin and the log bound it.
-- On today's dongle (plain flash) the device is the trust anchor only against
-  software attackers. Physical key extraction needs the secure element to
-  resist it. Session keys are in RAM only, so extracting them needs a live
-  attack during the session.
+## 6. Limits to state plainly
 
-## 8. Phase 2: encryption with the same session key
-
-Signing stops a man-in-the-middle from changing, forging or replaying
-requests, but not from reading them. TLS already encrypts on the wire; what
-encryption adds is protection from a middlebox that can see inside TLS: a
-TLS-inspecting proxy, a rogue root CA, or a compromised CDN or load balancer.
-
-- At `start`, the server also sends an ephemeral P-256 public key. It's
-  included in the challenge the FIDO2 sign-in commits to, so it's
-  authenticated by the same button press.
-- The dongle runs ECDH between the session key and the server key, and derives
-  per-direction AEAD keys with HKDF. Bodies are encrypted in HPKE (RFC 9180)
-  style with AES-256-GCM; the request signature then covers the ciphertext
-  (`content-digest` of the encrypted body).
-- **Where the plaintext lands decides who is protected:**
-  - Decrypted in the **page**: this beats network and TLS-inspecting
-    attackers, but not malware in that browser.
-  - Decrypted **only on the dongle or the phone** (a secret shown on the
-    phone, or typed by the dongle): this also beats a compromised computer.
-    This is the mode the password-fill design wants.
-- The dongle does the AEAD itself, so the session secret never leaves it.
-  Throughput is bounded by USB HID (~64 KB/s), which is fine for API payloads
-  but not for bulk data. Bulk data should use a per-message key the dongle
-  unwraps for the page, which gives up the compromised-computer property.
+- **On the card path the helper is the signer.** The session key lives in the
+  helper process, not on the card, and the session's clock is this computer's.
+  The card proves who opened the session and that it is still on the reader.
+  The per-request signatures are only as safe as the helper process: software
+  on the same computer that can read its memory can sign with the key. These
+  limits belong to the helper; the dongle keeps its key and its clock to
+  itself.
+- The helper's monotonic clock does not count time the computer sleeps. After
+  a sleep, a verifier on another machine sees `created` as old and refuses the
+  requests: sign in again.
+- While a session is open, the helper signs whatever that origin's page asks,
+  with no tap per request. That is what "continuous" means; the time limit,
+  the single origin and the card on the reader bound it.
+- Python cannot promise that no copy of a secret stays in memory; the helper
+  overwrites the handle's buffer and drops the key object when a session ends.

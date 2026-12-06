@@ -244,13 +244,37 @@ public final class CardTiming {
         return sxy / sxx;
     }
 
+    interface Step {
+        void run() throws Exception;
+    }
+
+    private final List<String> stopped = new ArrayList<>();
+
+    /**
+     * Runs one test. A refusal or an error ends that test only: it is
+     * reported with its status word, counted as a failure, and the run goes
+     * on, so one thing the card can't do doesn't hide the rest.
+     */
+    void section(String name, Step step) {
+        try {
+            step.run();
+        } catch (Exception e) {
+            failures++;
+            stopped.add(name + ": " + e.getMessage());
+            System.out.println("STOPPED " + name + ": " + e.getMessage() + " (the run goes on with the next test)");
+        }
+    }
+
     private void runAll(Path vectors, int reps, int permReps, boolean skipRsa) throws Exception {
         runHashesAndKem(vectors, reps, permReps);
         new CardCapabilities(this).run(reps, permReps, skipRsa);
-        int[] rep = report();
-        System.out.println();
-        System.out.println("free at the end: transient reset " + mem(rep[6]) + ", transient deselect " + mem(rep[7])
-                + ", persistent " + mem(rep[8]) + "; transient bytes this applet allocated: " + rep[1]);
+        section("free memory at the end", () -> {
+            int[] rep = report();
+            System.out.println();
+            System.out.println("free at the end: transient reset " + mem(rep[6]) + ", transient deselect " + mem(rep[7])
+                    + ", persistent " + mem(rep[8]) + "; transient bytes this applet allocated: " + rep[1]);
+        });
+        System.out.println(stopped.isEmpty() ? "tests stopped early: none" : "tests stopped early: " + String.join("; ", stopped));
     }
 
     private void runHashesAndKem(Path vectors, int reps, int permReps) throws Exception {
@@ -273,104 +297,111 @@ public final class CardTiming {
                 + ", persistent " + mem(rep[8]));
 
         // The hash agrees with an independent implementation before anything is timed.
-        byte[] msg = new byte[200];
-        new Random(9421).nextBytes(msg);
-        byte[] got = ok(send(apdu(0x01, 0, 0, msg, 0, msg.length)), "SHA3-256");
-        check("SHA3-256 of 200 bytes matches the JDK", Arrays.equals(got, MessageDigest.getInstance("SHA3-256").digest(msg)),
-                HEX.formatHex(got));
+        section("SHA3-256 check", () -> {
+            byte[] msg = new byte[200];
+            new Random(9421).nextBytes(msg);
+            byte[] got = ok(send(apdu(0x01, 0, 0, msg, 0, msg.length)), "SHA3-256");
+            check("SHA3-256 of 200 bytes matches the JDK", Arrays.equals(got, MessageDigest.getInstance("SHA3-256").digest(msg)),
+                    HEX.formatHex(got));
+
+        });
 
         // Per-permutation time: the slope of command time against the number of permutations.
-        ok(send(apdu(0x10, 1, 0, new byte[0], 0, 0)), "warm-up");
-        int[] counts = {1, 16, 64};
-        List<double[]> points = new ArrayList<>();
-        List<Long> ones = new ArrayList<>(), sixtyFours = new ArrayList<>();
-        for (int n : counts) {
-            List<Long> times = n == 1 ? ones : n == 64 ? sixtyFours : new ArrayList<>();
-            for (int i = 0; i < permReps; i++) {
-                long s = System.nanoTime();
-                ok(send(apdu(0x10, n, 0, new byte[0], 0, 0)), "permutations");
-                long d = System.nanoTime() - s;
-                times.add(d);
-                points.add(new double[] {n, d});
+        section("Keccak-f timing", () -> {
+            ok(send(apdu(0x10, 1, 0, new byte[0], 0, 0)), "warm-up");
+            int[] counts = {1, 16, 64};
+            List<double[]> points = new ArrayList<>();
+            List<Long> ones = new ArrayList<>(), sixtyFours = new ArrayList<>();
+            for (int n : counts) {
+                List<Long> times = n == 1 ? ones : n == 64 ? sixtyFours : new ArrayList<>();
+                for (int i = 0; i < permReps; i++) {
+                    long s = System.nanoTime();
+                    ok(send(apdu(0x10, n, 0, new byte[0], 0, 0)), "permutations");
+                    long d = System.nanoTime() - s;
+                    times.add(d);
+                    points.add(new double[] {n, d});
+                }
+                int counted = report()[0];
+                check("INS 0x10 with P1 = " + n + " ran " + n + " permutations (the applet's count)", counted == n,
+                        "count " + counted);
+                System.out.println("     P1 = " + n + ": " + spread(times));
             }
-            int counted = report()[0];
-            check("INS 0x10 with P1 = " + n + " ran " + n + " permutations (the applet's count)", counted == n,
-                    "count " + counted);
-            System.out.println("     P1 = " + n + ": " + spread(times));
-        }
-        double slope = slope(points);
-        double mx = 0, my = 0;
-        for (double[] p : points) {
-            mx += p[0] / points.size();
-            my += p[1] / points.size();
-        }
-        System.out.println("one Keccak-f[1600] permutation: " + ms(slope) + " (least-squares slope over "
-                + points.size() + " commands); command overhead: " + ms(my - slope * mx));
-        // The spread per permutation: each 64-permutation command, less the
-        // median 1-permutation command (the command's own overhead), over 63.
-        double base = median(ones);
-        List<Double> per = new ArrayList<>();
-        for (long d : sixtyFours) {
-            per.add((d - base) / 63.0);
-        }
-        System.out.println("one Keccak-f[1600] permutation, per 64-permutation command: " + spread(per));
+            double slope = slope(points);
+            double mx = 0, my = 0;
+            for (double[] p : points) {
+                mx += p[0] / points.size();
+                my += p[1] / points.size();
+            }
+            System.out.println("one Keccak-f[1600] permutation: " + ms(slope) + " (least-squares slope over "
+                    + points.size() + " commands); command overhead: " + ms(my - slope * mx));
+            // The spread per permutation: each 64-permutation command, less the
+            // median 1-permutation command (the command's own overhead), over 63.
+            double base = median(ones);
+            List<Double> per = new ArrayList<>();
+            for (long d : sixtyFours) {
+                per.add((d - base) / 63.0);
+            }
+            System.out.println("one Keccak-f[1600] permutation, per 64-permutation command: " + spread(per));
+        });
 
-        if (rep[2] != 1) {
-            System.out.println("ML-KEM-512 not timed: not available on this install");
-            return;
-        }
-        byte[] dk = null, c = null, k = null;
-        for (String line : Files.readAllLines(vectors)) {
-            String[] f = line.trim().split(" ");
-            if (f[0].equals("decap")) {
-                byte[] d = HEX.parseHex(f[2]), cc = HEX.parseHex(f[3]), kk = HEX.parseHex(f[4]);
-                if (!Arrays.equals(kk, rejectionKey(d, cc))) {
-                    dk = d;
-                    c = cc;
-                    k = kk;
-                    System.out.println("test key and ciphertext: " + f[1]);
-                    break;
+        section("ML-KEM-512", () -> {
+            if (rep[2] != 1) {
+                System.out.println("ML-KEM-512 not timed: not available on this install");
+                return;
+            }
+            byte[] dk = null, c = null, k = null;
+            for (String line : Files.readAllLines(vectors)) {
+                String[] f = line.trim().split(" ");
+                if (f[0].equals("decap")) {
+                    byte[] d = HEX.parseHex(f[2]), cc = HEX.parseHex(f[3]), kk = HEX.parseHex(f[4]);
+                    if (!Arrays.equals(kk, rejectionKey(d, cc))) {
+                        dk = d;
+                        c = cc;
+                        k = kk;
+                        System.out.println("test key and ciphertext: " + f[1]);
+                        break;
+                    }
                 }
             }
-        }
-        if (dk == null || dk.length != DK_LEN || c.length != CT_LEN) {
-            throw new IllegalArgumentException("no valid ML-KEM-512 decapsulation in " + vectors);
-        }
-        byte[] bad = c.clone();
-        bad[0] ^= 0x01;
-        byte[] kBad = rejectionKey(dk, bad);
+            if (dk == null || dk.length != DK_LEN || c.length != CT_LEN) {
+                throw new IllegalArgumentException("no valid ML-KEM-512 decapsulation in " + vectors);
+            }
+            byte[] bad = c.clone();
+            bad[0] ^= 0x01;
+            byte[] kBad = rejectionKey(dk, bad);
 
-        long[] tm = new long[2];
-        ok(sendAll(0x20, dk, tm), "loading the test key");
-        System.out.println("loading the test key (with FIPS 203's hash check): " + ms(tm[0]) + " in all, "
-                + ms(tm[1]) + " for the last command; permutations " + report()[0]);
+            long[] tm = new long[2];
+            ok(sendAll(0x20, dk, tm), "loading the test key");
+            System.out.println("loading the test key (with FIPS 203's hash check): " + ms(tm[0]) + " in all, "
+                    + ms(tm[1]) + " for the last command; permutations " + report()[0]);
 
-        List<Long> validAll = new ArrayList<>(), validLast = new ArrayList<>();
-        List<Long> badAll = new ArrayList<>(), badLast = new ArrayList<>();
-        boolean validOk = true, badOk = true;
-        int perm = 0;
-        for (int i = 0; i < reps; i++) {
-            // Interleaved, so a drift in the reader or the card's clock affects both alike.
-            byte[] r = sendAll(0x21, c, tm);
-            validOk &= sw(r) == 0x9000 && Arrays.equals(Arrays.copyOf(r, r.length - 2), k);
-            validAll.add(tm[0]);
-            validLast.add(tm[1]);
-            perm = report()[0];
-            r = sendAll(0x21, bad, tm);
-            badOk &= sw(r) == 0x9000 && Arrays.equals(Arrays.copyOf(r, r.length - 2), kBad);
-            badAll.add(tm[0]);
-            badLast.add(tm[1]);
-        }
-        check("decapsulation gives the test vector's key, every time", validOk, "");
-        check("a ciphertext with one bit flipped gives the implicit-rejection key J(z || c), every time", badOk, "");
-        System.out.println("Keccak-f permutations per decapsulation: " + perm);
-        System.out.println("decapsulation, valid ciphertext, last command (the computation): " + spread(validLast));
-        System.out.println("decapsulation, modified ciphertext, last command: " + spread(badLast));
-        System.out.println("decapsulation, valid ciphertext, all four commands: " + spread(validAll));
-        System.out.println("decapsulation, modified ciphertext, all four commands: " + spread(badAll));
-        double diff = median(badLast) - median(validLast);
-        System.out.printf("modified minus valid, medians of the last command: %s (%.2f%% of the valid median)%n",
-                ms(diff), 100.0 * diff / median(validLast));
+            List<Long> validAll = new ArrayList<>(), validLast = new ArrayList<>();
+            List<Long> badAll = new ArrayList<>(), badLast = new ArrayList<>();
+            boolean validOk = true, badOk = true;
+            int perm = 0;
+            for (int i = 0; i < reps; i++) {
+                // Interleaved, so a drift in the reader or the card's clock affects both alike.
+                byte[] r = sendAll(0x21, c, tm);
+                validOk &= sw(r) == 0x9000 && Arrays.equals(Arrays.copyOf(r, r.length - 2), k);
+                validAll.add(tm[0]);
+                validLast.add(tm[1]);
+                perm = report()[0];
+                r = sendAll(0x21, bad, tm);
+                badOk &= sw(r) == 0x9000 && Arrays.equals(Arrays.copyOf(r, r.length - 2), kBad);
+                badAll.add(tm[0]);
+                badLast.add(tm[1]);
+            }
+            check("decapsulation gives the test vector's key, every time", validOk, "");
+            check("a ciphertext with one bit flipped gives the implicit-rejection key J(z || c), every time", badOk, "");
+            System.out.println("Keccak-f permutations per decapsulation: " + perm);
+            System.out.println("decapsulation, valid ciphertext, last command (the computation): " + spread(validLast));
+            System.out.println("decapsulation, modified ciphertext, last command: " + spread(badLast));
+            System.out.println("decapsulation, valid ciphertext, all four commands: " + spread(validAll));
+            System.out.println("decapsulation, modified ciphertext, all four commands: " + spread(badAll));
+            double diff = median(badLast) - median(validLast);
+            System.out.printf("modified minus valid, medians of the last command: %s (%.2f%% of the valid median)%n",
+                    ms(diff), 100.0 * diff / median(validLast));
+        });
     }
 
     public static void main(String[] args) throws Exception {

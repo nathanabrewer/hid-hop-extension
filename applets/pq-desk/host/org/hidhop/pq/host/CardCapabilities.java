@@ -74,15 +74,15 @@ final class CardCapabilities {
     void run(int reps, int permReps, boolean skipRsa) throws Exception {
         System.out.println();
         System.out.println("-- the card's own cryptography (capability test)");
-        p256(reps);
-        aes(reps);
-        sha256(permReps);
+        ct.section("P-256", () -> p256(reps));
+        ct.section("AES", () -> aes(reps));
+        ct.section("SHA-256 slope", () -> sha256(permReps));
         if (skipRsa) {
             System.out.println("RSA-2048: skipped (--skip-rsa)");
         } else {
-            rsa(reps);
+            ct.section("RSA-2048", () -> rsa(reps));
         }
-        sweep();
+        ct.section("algorithm sweep", this::sweep);
         System.out.println(refused.isEmpty() ? "refused by the card: nothing asked for above"
                 : "refused by the card: " + String.join("; ", refused));
     }

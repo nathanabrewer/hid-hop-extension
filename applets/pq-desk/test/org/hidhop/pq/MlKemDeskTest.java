@@ -110,7 +110,7 @@ public final class MlKemDeskTest {
     public static void main(String[] args) throws Exception {
         arithmetic();
         sim = new Simulator();
-        AID aid = new AID(new byte[] {(byte) 0xF0, 0x48, 0x48, 0x50, 0x51, 0x44, 0x01}, (short) 0, (byte) 7);
+        AID aid = new AID(HEX.parseHex("F0484944484F50505101"), (short) 0, (byte) 10);
         sim.installApplet(aid, PqDeskApplet.class);
         sim.selectApplet(aid);
 

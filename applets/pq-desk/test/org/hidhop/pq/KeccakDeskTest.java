@@ -34,7 +34,7 @@ public final class KeccakDeskTest {
         }
     }
 
-    private static byte[] send(int ins, int p1, int p2, byte[] data, int off, int len) {
+    private static byte[] raw(int ins, int p1, int p2, byte[] data, int off, int len) {
         byte[] apdu = new byte[5 + len];
         apdu[0] = (byte) 0x80;
         apdu[1] = (byte) ins;
@@ -42,8 +42,16 @@ public final class KeccakDeskTest {
         apdu[3] = (byte) p2;
         apdu[4] = (byte) len;
         System.arraycopy(data, off, apdu, 5, len);
-        byte[] r = sim.transmitCommand(apdu);
-        int sw = ((r[r.length - 2] & 0xFF) << 8) | (r[r.length - 1] & 0xFF);
+        return sim.transmitCommand(apdu);
+    }
+
+    private static int sw(byte[] r) {
+        return ((r[r.length - 2] & 0xFF) << 8) | (r[r.length - 1] & 0xFF);
+    }
+
+    private static byte[] send(int ins, int p1, int p2, byte[] data, int off, int len) {
+        byte[] r = raw(ins, p1, p2, data, off, len);
+        int sw = sw(r);
         if (sw != 0x9000) {
             throw new IllegalStateException(String.format("status %04X", sw));
         }
@@ -144,8 +152,44 @@ public final class KeccakDeskTest {
         check("transient memory: 1,592 bytes (Keccak state 200 and counters 10, ML-KEM work space 1,280"
                 + " and small values 100, the applet's receive counter 2)", rep[1] == 1592, rep[1] + " bytes");
 
+        // The timing command, and the report's other fields.
+        send(0x10, 5, 0, new byte[0], 0, 0);
+        check("INS 0x10 with P1 = 5 runs 5 permutations", toInts(send(0x0F, 0, 0, new byte[0], 0, 0))[0] == 5, "");
+        check("INS 0x10 with P1 = 0 is refused (6A86)", sw(raw(0x10, 0, 0, new byte[0], 0, 0)) == 0x6A86, "");
+        byte[] after = hash(0x01, 0, new byte[0], 255);
+        check("INS 0x10 leaves later hashes correct", Arrays.equals(after, sha256.digest(new byte[0])), "");
+        byte[] full = send(0x0F, 0, 0, new byte[0], 0, 0);
+        check("the report is 17 bytes and says ML-KEM-512 is available", full.length == 17 && full[4] == 1,
+                HEX.formatHex(full));
+        System.out.println("     free memory in jCardSim at install (reset, deselect, persistent): "
+                + u16(full, 5) + ", " + u16(full, 7) + ", " + u16(full, 9) + "; now: "
+                + u16(full, 11) + ", " + u16(full, 13) + ", " + u16(full, 15));
+
+        // The hashes-only form: what a card with too little RAM for ML-KEM gets.
+        // GlobalPlatform install data: instance AID, no control information, applet data 0x01.
+        byte[] aid2 = HEX.parseHex("F0484944484F50505102");
+        byte[] params = new byte[1 + aid2.length + 1 + 2];
+        params[0] = (byte) aid2.length;
+        System.arraycopy(aid2, 0, params, 1, aid2.length);
+        params[aid2.length + 2] = 1;
+        params[aid2.length + 3] = 0x01;
+        AID second = new AID(aid2, (short) 0, (byte) aid2.length);
+        sim.installApplet(second, PqDeskApplet.class, params, (short) 0, (byte) params.length);
+        sim.selectApplet(second);
+        byte[] r2 = send(0x0F, 0, 0, new byte[0], 0, 0);
+        check("hashes-only install: the report says ML-KEM-512 is unavailable, 212 transient bytes",
+                r2[4] == 0 && u16(r2, 2) == 212, HEX.formatHex(r2));
+        check("hashes-only install: key load and decapsulation answer 6A81",
+                sw(raw(0x20, 0, 0, new byte[10], 0, 10)) == 0x6A81 && sw(raw(0x21, 0, 0, new byte[10], 0, 10)) == 0x6A81, "");
+        check("hashes-only install: SHA3-256 still matches the JDK",
+                Arrays.equals(hash(0x01, 0, new byte[300], 100), sha256.digest(new byte[300])), "");
+
         System.out.println("failures: " + failures);
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    private static int u16(byte[] b, int o) {
+        return ((b[o] & 0xFF) << 8) | (b[o + 1] & 0xFF);
     }
 
     private static int[] toInts(byte[] r) {

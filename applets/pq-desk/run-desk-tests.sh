@@ -1,5 +1,6 @@
 #!/bin/sh
 # Desk tests for the post-quantum building blocks, in jCardSim. No card.
+# Also compiles the card timing runner (host/), which run-card-timing.sh runs.
 #   JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar [MLKEM_ACVP_JSON=/path/to/internalProjection.json] ./run-desk-tests.sh
 # jCardSim (Apache-2.0) isn't kept in this repository: download its 2.2.2 jar
 # from the project's releases and point JCARDSIM_JAR at it.
@@ -13,7 +14,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 javac -nowarn -d "$out" -cp "$JCARDSIM_JAR" \
-  $(find "$here/src" "$here/test-stubs" "$here/test" -name '*.java')
+  $(find "$here/src" "$here/test" "$here/host" -name '*.java')
 java -cp "$out:$JCARDSIM_JAR" org.hidhop.pq.KeccakDeskTest
 
 vectors=""

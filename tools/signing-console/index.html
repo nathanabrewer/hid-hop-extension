@@ -262,12 +262,16 @@ const signer = () => mode === 'browser' ? 'page signer' : 'helper';
 // Ends the session: the server is told first, with a signed request, while
 // the signer can still sign; then the signer wipes its key. After that the
 // server accepts nothing from the session, not even a request signed earlier.
+// When the server can't be told (the card was lifted first), it keeps the
+// session until it expires, but nothing new can be signed, and a request
+// signed before then is refused once its created time is 5 minutes old.
+const UNTOLD = 'it keeps the session until it expires, but a request signed before now is refused 5 minutes after it was signed';
 async function endSession() {
   let told;
   try {
     const res = await send(await signedFetch('POST', '/api/session/close', new Uint8Array(0)));
-    told = res.json.ok ? 'The server forgot the session.' : 'The server refused the close; it forgets the session when it expires.';
-  } catch (e) { told = `The server wasn't told (${e.message}); it forgets the session when it expires.`; }
+    told = res.json.ok ? 'The server forgot the session.' : `The server refused the close; ${UNTOLD}.`;
+  } catch (e) { told = `The server wasn't told (${e.message}); ${UNTOLD}.`; }
   const [st] = await card.call(0x06);
   session = null; issued = null; showSession();
   return [st, told];
@@ -296,7 +300,7 @@ async function pollHelper() {
     $('fidoInfo').textContent = st.fido ? [(st.fido.versions || []).join(', '), st.fido.algorithms ? 'alg ' + st.fido.algorithms.join(',') : ''].filter(Boolean).join(' · ') : (st.fido_error || '—');
     $('fidoInfo').className = st.fido ? '' : (st.fido_error ? 'no' : 'muted');
     if (session && !st.session) {
-      exchange({ title: 'Session ended', ok: true, note: 'The helper closed the session (card lifted off the reader, or it expired).' });
+      exchange({ title: 'Session ended', ok: true, note: `The helper closed the session (card lifted off the reader, or it expired). The server wasn't told; ${UNTOLD}.` });
       session = null; issued = null; showSession();
     }
   } catch {

@@ -188,6 +188,20 @@ page_secret a0..af and half b0..bf give the handle
 
 ## 6. Limits to state plainly
 
+- **Nothing proves where the session key was made.** The server takes
+  `session_pub` from the page and binds the sign-in's challenge to it, but
+  nothing shows that the stick or the helper made that key. A script running
+  in the origin when the session starts can send its own P-256 key instead:
+  the one press then vouches for that key, which signs from anywhere, with no
+  stick or card, for up to 8 hours. The helper's checks at ACTIVATE do not
+  stop this, because such a script never needs the helper's session key. The
+  fix being designed is a binding signature: at ACTIVATE the stick signs,
+  with the FIDO2 credential's key, a domain-separated message over the
+  session key it made, and the server checks it before trusting the key. The
+  card's FIDO2 applet signs only standard assertions, so the card path has
+  no such binding yet. Until the fix is reviewed and seen on hardware,
+  sessions are for the lab only, and the sign-in vouches only for the key
+  the page sent, not for where it was made.
 - **On the card path the helper is the signer.** The session key lives in the
   helper process, not on the card, and the session's clock is this computer's.
   The card proves who opened the session and that it is still on the reader.

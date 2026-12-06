@@ -56,11 +56,12 @@ that does not re-encrypt to itself gets the implicit-rejection key J(z || c), ch
 branch. A key whose H(ek) does not match is refused when it is loaded (FIPS 203's hash check).
 
 One decapsulation runs 26 or 27 Keccak-f permutations (27 when sampling A needs one more SHAKE128
-block). The time on a card is still to be measured; jCardSim's time on a desktop says nothing about
-it.
+block). On a JCOP 4 card a decapsulation takes about 16.3 s (see the card runs below); jCardSim's
+time on a desktop says nothing about a card.
 
-Not yet: key generation and encapsulation on the card, and a measurement of whether the card's
-interpreter runs the branch-free code in constant time.
+Not yet: key generation and encapsulation on the card. Whether the card's interpreter runs the
+branch-free code in constant time has had a first timing test through the reader (below), which
+can bound a difference but not prove there is none.
 
 ## The card's own cryptography (capability test)
 
@@ -215,10 +216,44 @@ In the algorithm sweep, run last, several types the earlier tests had already us
 AES-CMAC) answered "no transient space": by then the card's own cryptography had taken about 450 more
 bytes of RAM. Those answers mean the RAM ran out, not that the algorithm is missing.
 
+## Constant-time run on the card (2026-12-06)
+
+The same card, reader and CAP as the first card run, with `--ct 20`: 60 decapsulations in a
+shuffled order, under one fresh OpenSSL test key, with 8 valid ciphertexts and their 16 one-bit
+changes (`make-mlkem-vectors.py openssl-ct 8`). The run took 18 minutes. Every decapsulation gave
+its key: the encapsulated key for a valid ciphertext, J(z || c) for a modified one. Every one ran
+26 Keccak-f permutations. Times are of the decapsulation's last command, measured on the computer,
+so they include the contactless link.
+
+| Class (20 runs each) | Median | Min to max |
+|---|---|---|
+| Valid | 16,270.2 ms | 16,238.4 to 16,296.7 ms |
+| One bit flipped in u (bytes 0 to 639) | 16,269.5 ms | 16,248.8 to 16,302.0 ms |
+| One bit flipped in v (bytes 640 to 767) | 16,267.4 ms | 16,234.1 to 16,282.1 ms |
+
+| Pair | Difference of means | Welch's t | Smallest difference that would have shown (\|t\| = 4.5) |
+|---|---|---|---|
+| u minus valid | 4.4 ms | 0.85 | 23.5 ms |
+| v minus valid | -5.4 ms | -1.19 | 20.5 ms |
+| v minus u | -9.8 ms | -2.13 | 20.8 ms |
+
+No difference was seen between the classes. The bound is set by the run-to-run spread, about
+15.5 ms (0.1 % of a decapsulation). That spread doesn't drift: over the 60 runs, in run order,
+the times trend by 3.5 ms in all and that trend explains none of the variance, and one run's time
+doesn't predict the next one's. A difference under about 20 ms, 0.13 % of a decapsulation, would
+not show at this run count; four times as many runs would halve that bound. This is consistent
+with the branch-free implicit rejection described above, at this resolution only: it is not a
+proof of constant time, and power and electromagnetic side channels were not measured.
+
+The run's output and the time of every run are kept with the project's bench records, not in this
+repository.
+
 ## What comes next
 
-1. Whether the decapsulation runs in constant time on the card: the constant-time runs above, on
-   the card. The runner is tested at the desk; the card run waits for a bench sitting.
+ML-KEM-512 here is a feasibility test, not a product path: a decapsulation takes 16 s on this
+card. Open questions, if the work goes on:
+
+1. A tighter timing bound: about four times as many runs (an hour of card time) halves it.
 2. Where the 11 s outside Keccak goes.
 
 ## Credits

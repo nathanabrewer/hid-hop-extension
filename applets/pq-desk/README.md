@@ -33,7 +33,7 @@ because on a card they live in persistent memory, where writes are slow and wear
 | `make-mlkem-vectors.py` | Makes those vector files from NIST's published FIPS 203 vectors and from fresh OpenSSL keys |
 | `host/org/hidhop/pq/host/` | `CardTiming`, the timing runner, with a jCardSim transport for desk runs and a PC/SC one for a card; `CardCapabilities`, its checks of the card's own cryptography |
 | `run-card-timing.sh` | Builds and runs `CardTiming` |
-| `build-cap.sh` | Builds the CAP file with Oracle's Java Card Development Kit Tools (untested: see below) |
+| `build-cap.sh` | Builds the CAP file with Oracle's Java Card Development Kit Tools and checks it with the kit's verifier |
 
 ## ML-KEM-512 decapsulation
 
@@ -153,15 +153,16 @@ run against a reader yet.
 
 - **CAP file.** `build-cap.sh` compiles for Java 8 against the Java Card 3.0.5 API and converts with
   Oracle's Java Card Development Kit Tools (26.1) for target 3.0.5 with int support, then runs the
-  kit's off-card verifier and prints the CAP's SHA-256. It is **untested**: it was written before
-  the kit was on this computer, and its TODO lines name what to confirm from the kit's user guide.
+  kit's off-card verifier and prints the CAP's SHA-256. It calls the converter and the verifier
+  with `java -cp` on the kit's jars and runs nothing from the kit's `bin/`. With Tools 26.1 the CAP
+  converts and verifies with no errors; its components come to 12,672 bytes, 8,930 of them code
+  (the Method component).
 - The first card numbers will be taken contactless, on the bench's NFC reader, and are labelled so:
   a contactless card may run slower than on a contact reader.
 
 ## What comes next
 
-1. The CAP file from the Java Card converter, for code size.
-2. Then, on a test card, through the project's bench process (loading and deleting are the bench's
+1. On a test card, through the project's bench process (loading and deleting are the bench's
    and need the owner's approval each time): free memory, the time of one permutation, of one
    decapsulation, and the capability test.
 

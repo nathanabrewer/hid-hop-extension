@@ -157,14 +157,38 @@ run against a reader yet.
   with `java -cp` on the kit's jars and runs nothing from the kit's `bin/`. With Tools 26.1 the CAP
   converts and verifies with no errors; its components come to 12,672 bytes, 8,930 of them code
   (the Method component).
-- The first card numbers will be taken contactless, on the bench's NFC reader, and are labelled so:
-  a contactless card may run slower than on a contact reader.
+- Card numbers are taken contactless and labelled so: a contactless card may run slower than on a
+  contact reader.
+
+## First card run (2026-12-06)
+
+A blank NXP JCOP 4 (P71D321, Java Card 3.0.5) on an NFC reader, contactless; the CAP built with
+Tools 26.1 as above, loaded through the project's bench process. The run took
+about four minutes with `--reps 3 --perm-reps 30`; every check passed and the card refused none of
+the tests. Times are measured on the computer, per command, so they include the contactless link.
+
+| What | Result |
+|---|---|
+| Free transient memory before the applet allocated (reset / deselect) | 3,990 / 3,984 bytes |
+| ... after it allocated its 1,592 bytes | 2,390 / 2,384 bytes |
+| Free persistent memory | 32,767 bytes or more (the most the short form of the API reports) |
+| One Keccak-f[1600] permutation | 190.6 ms (slope over 90 commands; per 16-permutation command: median 191.0, p95 191.9 ms) |
+| ML-KEM-512 decapsulation, NIST's test key (26 permutations) | 16.26 s median for the computing command; all checks of the key and of implicit rejection passed |
+| Modified minus valid ciphertext, medians | 10.4 ms (0.06%), within the spread of three runs: not a constant-time measurement |
+| P-256 key generation on the card / ECDSA-SHA256 sign of 200 bytes | 46 / 50 ms median, signatures verified by the JDK |
+| RSA-2048 key generation / sign | 2.90 s median (5.0 s max) / 116 ms median, verified by the JDK |
+| AES-256 ECB or CBC, 240 bytes / AES-CMAC, 100 bytes | about 22 / 14.5 ms per command, mostly the link; known answers matched |
+| SHA-256 on the card | 1.94 ms per 64-byte block (slope over 120 commands) |
+| Not on the card | SHA-3 (so Keccak runs in applet code), HMAC, XDH key agreement |
+
+In the algorithm sweep, run last, several types the earlier tests had already used (AES-CBC,
+AES-CMAC) answered "no transient space": by then the card's own cryptography had taken about 450 more
+bytes of RAM. Those answers mean the RAM ran out, not that the algorithm is missing.
 
 ## What comes next
 
-1. On a test card, through the project's bench process (loading and deleting are the bench's
-   and need the owner's approval each time): free memory, the time of one permutation, of one
-   decapsulation, and the capability test.
+1. Whether the decapsulation runs in constant time on the card: many more runs of valid and
+   modified ciphertexts, and a look at where the 11 s outside Keccak goes.
 
 ## Credits
 

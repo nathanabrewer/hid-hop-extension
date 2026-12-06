@@ -17,8 +17,14 @@ import java.util.Random;
  * Times the post-quantum desk applet: on a card on a PC/SC reader, or in
  * jCardSim for a desk run of this program itself.
  *
- *     CardTiming --sim vectors.txt [--reps k]
- *     CardTiming --reader <part of the reader's name> vectors.txt [--reps k]
+ *     CardTiming --sim vectors.txt [--reps k] [--perm-reps k] [--skip-rsa]
+ *     CardTiming --reader <part of the reader's name> vectors.txt [--reps k] [--perm-reps k] [--skip-rsa]
+ *
+ * --reps: runs of each decapsulation, key generation and signature (default
+ * 3); --perm-reps: runs of each permutation and SHA-256 command (default:
+ * --reps); --skip-rsa: leave out RSA-2048, whose key generation can take a
+ * card a long time. After ML-KEM it tests the card's own cryptography (see
+ * CardCapabilities).
  *     CardTiming --list
  *
  * vectors.txt is a file made by make-mlkem-vectors.py; its first valid
@@ -28,14 +34,19 @@ import java.util.Random;
  * applet's own commands, and refuses to send anything else. It never
  * authenticates to the card manager, installs, deletes or changes a key.
  * The only things it writes on the card are the applet's own test key and
- * ciphertext buffers.
+ * ciphertext buffers, and the keys the applet makes on the card or loads
+ * (invented) for known-answer tests.
  */
 public final class CardTiming {
     static final byte[] APPLET_AID = HexFormat.of().parseHex("F0484944484F50505101");
-    private static final byte[] APPLET_INS = {0x01, 0x02, 0x03, 0x04, 0x0F, 0x10, 0x20, 0x21};
+    private static final byte[] APPLET_INS = {0x01, 0x02, 0x03, 0x04, 0x0F, 0x10, 0x20, 0x21,
+        0x30, 0x31, 0x40, 0x41, 0x42, 0x43, 0x44, 0x58, 0x59, 0x5A, 0x60};
     private static final HexFormat HEX = HexFormat.of();
     private static final int DK_LEN = 1632;
     private static final int CT_LEN = 768;
+    // Data per command: with the header and Le, 246 bytes, within the
+    // 261-byte APDU buffer common on cards and in the desk simulator.
+    static final int CHUNK = 240;
 
     private final Transport t;
     private boolean selected;
@@ -63,19 +74,20 @@ public final class CardTiming {
         return false;
     }
 
-    private byte[] send(byte[] apdu) throws Exception {
+    byte[] send(byte[] apdu) throws Exception {
         if (!allowed(apdu, selected)) {
             throw new IllegalStateException("refusing to send " + HEX.formatHex(apdu, 0, Math.min(5, apdu.length)));
         }
         return t.transmit(apdu);
     }
 
-    private static int sw(byte[] r) {
+    static int sw(byte[] r) {
         return ((r[r.length - 2] & 0xFF) << 8) | (r[r.length - 1] & 0xFF);
     }
 
-    private static byte[] apdu(int ins, int p1, int p2, byte[] data, int off, int len) {
-        byte[] a = new byte[5 + len];
+    /** A short command; one with data also carries Le = 00 (ISO 7816-4 case 4), so the card may answer. */
+    static byte[] apdu(int ins, int p1, int p2, byte[] data, int off, int len) {
+        byte[] a = new byte[5 + len + (len > 0 ? 1 : 0)];
         a[0] = (byte) 0x80;
         a[1] = (byte) ins;
         a[2] = (byte) p1;
@@ -85,14 +97,14 @@ public final class CardTiming {
         return a;
     }
 
-    private byte[] ok(byte[] r, String what) {
+    byte[] ok(byte[] r, String what) {
         if (sw(r) != 0x9000) {
             throw new IllegalStateException(what + ": status " + String.format("%04X", sw(r)));
         }
         return Arrays.copyOf(r, r.length - 2);
     }
 
-    private void check(String name, boolean good, String detail) {
+    void check(String name, boolean good, String detail) {
         System.out.println((good ? "ok   " : "FAIL ") + name + (good ? "" : "  (" + detail + ")"));
         if (!good) {
             failures++;
@@ -104,8 +116,8 @@ public final class CardTiming {
         byte[] r = null;
         long start = System.nanoTime();
         long lastStart = start;
-        for (int off = 0; off < data.length; off += 255) {
-            int len = Math.min(255, data.length - off);
+        for (int off = 0; off < data.length; off += CHUNK) {
+            int len = Math.min(CHUNK, data.length - off);
             boolean last = off + len == data.length;
             byte[] a = apdu(ins, (off > 0 ? 0x02 : 0) | (last ? 0 : 0x01), 0, data, off, len);
             lastStart = System.nanoTime();
@@ -145,22 +157,30 @@ public final class CardTiming {
         return v >= 32767 ? "32,767 or more" : String.format("%,d", v);
     }
 
-    private static String ms(double nanos) {
+    static String ms(double nanos) {
         return String.format("%.3f ms", nanos / 1e6);
     }
 
-    private static double median(List<Long> x) {
+    static double median(List<Long> x) {
         List<Long> s = new ArrayList<>(x);
         s.sort(null);
         int n = s.size();
         return n % 2 == 1 ? s.get(n / 2) : (s.get(n / 2 - 1) + s.get(n / 2)) / 2.0;
     }
 
-    private static String spread(List<Long> x) {
-        return "min " + ms(x.stream().mapToLong(Long::longValue).min().orElse(0))
-                + ", median " + ms(median(x))
-                + ", max " + ms(x.stream().mapToLong(Long::longValue).max().orElse(0))
-                + " (" + x.size() + " runs)";
+    /** The value at or below which `q` of the runs fall (nearest rank). */
+    private static double quantile(List<? extends Number> x, double q) {
+        List<Double> s = new ArrayList<>();
+        for (Number v : x) {
+            s.add(v.doubleValue());
+        }
+        s.sort(null);
+        return s.get(Math.max(0, (int) Math.ceil(q * s.size()) - 1));
+    }
+
+    static String spread(List<? extends Number> x) {
+        return "min " + ms(quantile(x, 0)) + ", median " + ms(quantile(x, 0.5)) + ", p95 " + ms(quantile(x, 0.95))
+                + ", max " + ms(quantile(x, 1)) + " (" + x.size() + " runs)";
     }
 
     /** SHAKE256(data, 32) from Python's hashlib: an implementation independent of the applet's. */
@@ -207,7 +227,33 @@ public final class CardTiming {
         check("the guard refuses card-manager commands, and the applet's own before its SELECT", all, "");
     }
 
-    private void runAll(Path vectors, int reps) throws Exception {
+    /** Least-squares slope of y against x over the points {x, y}. */
+    static double slope(List<double[]> points) {
+        double mx = 0, my = 0;
+        for (double[] p : points) {
+            mx += p[0];
+            my += p[1];
+        }
+        mx /= points.size();
+        my /= points.size();
+        double sxy = 0, sxx = 0;
+        for (double[] p : points) {
+            sxy += (p[0] - mx) * (p[1] - my);
+            sxx += (p[0] - mx) * (p[0] - mx);
+        }
+        return sxy / sxx;
+    }
+
+    private void runAll(Path vectors, int reps, int permReps, boolean skipRsa) throws Exception {
+        runHashesAndKem(vectors, reps, permReps);
+        new CardCapabilities(this).run(reps, permReps, skipRsa);
+        int[] rep = report();
+        System.out.println();
+        System.out.println("free at the end: transient reset " + mem(rep[6]) + ", transient deselect " + mem(rep[7])
+                + ", persistent " + mem(rep[8]) + "; transient bytes this applet allocated: " + rep[1]);
+    }
+
+    private void runHashesAndKem(Path vectors, int reps, int permReps) throws Exception {
         System.out.println("target: " + t.describe());
         checkGuard();
         byte[] sel = new byte[5 + APPLET_AID.length];
@@ -237,9 +283,10 @@ public final class CardTiming {
         ok(send(apdu(0x10, 1, 0, new byte[0], 0, 0)), "warm-up");
         int[] counts = {1, 16, 64};
         List<double[]> points = new ArrayList<>();
+        List<Long> ones = new ArrayList<>(), sixtyFours = new ArrayList<>();
         for (int n : counts) {
-            List<Long> times = new ArrayList<>();
-            for (int i = 0; i < reps; i++) {
+            List<Long> times = n == 1 ? ones : n == 64 ? sixtyFours : new ArrayList<>();
+            for (int i = 0; i < permReps; i++) {
                 long s = System.nanoTime();
                 ok(send(apdu(0x10, n, 0, new byte[0], 0, 0)), "permutations");
                 long d = System.nanoTime() - s;
@@ -251,21 +298,22 @@ public final class CardTiming {
                     "count " + counted);
             System.out.println("     P1 = " + n + ": " + spread(times));
         }
+        double slope = slope(points);
         double mx = 0, my = 0;
         for (double[] p : points) {
-            mx += p[0];
-            my += p[1];
+            mx += p[0] / points.size();
+            my += p[1] / points.size();
         }
-        mx /= points.size();
-        my /= points.size();
-        double sxy = 0, sxx = 0;
-        for (double[] p : points) {
-            sxy += (p[0] - mx) * (p[1] - my);
-            sxx += (p[0] - mx) * (p[0] - mx);
-        }
-        double slope = sxy / sxx;
         System.out.println("one Keccak-f[1600] permutation: " + ms(slope) + " (least-squares slope over "
                 + points.size() + " commands); command overhead: " + ms(my - slope * mx));
+        // The spread per permutation: each 64-permutation command, less the
+        // median 1-permutation command (the command's own overhead), over 63.
+        double base = median(ones);
+        List<Double> per = new ArrayList<>();
+        for (long d : sixtyFours) {
+            per.add((d - base) / 63.0);
+        }
+        System.out.println("one Keccak-f[1600] permutation, per 64-permutation command: " + spread(per));
 
         if (rep[2] != 1) {
             System.out.println("ML-KEM-512 not timed: not available on this install");
@@ -331,6 +379,8 @@ public final class CardTiming {
             return;
         }
         int reps = 3;
+        int permReps = -1;
+        boolean skipRsa = false;
         String reader = null;
         boolean sim = false;
         Path vectors = null;
@@ -341,18 +391,22 @@ public final class CardTiming {
                 reader = args[++i];
             } else if (args[i].equals("--reps") && i + 1 < args.length) {
                 reps = Integer.parseInt(args[++i]);
+            } else if (args[i].equals("--perm-reps") && i + 1 < args.length) {
+                permReps = Integer.parseInt(args[++i]);
+            } else if (args[i].equals("--skip-rsa")) {
+                skipRsa = true;
             } else {
                 vectors = Path.of(args[i]);
             }
         }
         if (sim == (reader != null) || vectors == null || reps < 1) {
-            System.err.println("usage: CardTiming (--sim | --reader <part of name>) vectors.txt [--reps k] | --list");
+            System.err.println("usage: CardTiming (--sim | --reader <part of name>) vectors.txt [--reps k] [--perm-reps k] [--skip-rsa] | --list");
             System.exit(2);
         }
         CardTiming ct;
         try (Transport t = sim ? new SimTransport(APPLET_AID) : new PcscTransport(reader)) {
             ct = new CardTiming(t);
-            ct.runAll(vectors, reps);
+            ct.runAll(vectors, reps, permReps > 0 ? permReps : reps, skipRsa);
         }
         System.out.println("failures: " + ct.failures);
         System.exit(ct.failures == 0 ? 0 : 1);

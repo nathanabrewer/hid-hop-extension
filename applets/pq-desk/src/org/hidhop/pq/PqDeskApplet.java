@@ -40,6 +40,11 @@ import javacard.framework.Util;
  *     at 32,767: exact for the transient kinds on these cards, a floor for
  *     persistent memory.
  *
+ *   INS 0x30-0x31, 0x40-0x44, 0x58-0x5A, 0x60: the card's own cryptography
+ *     (P-256 ECDSA, AES-256, SHA-256 per block, RSA-2048, an algorithm
+ *     sweep), a capability test; see Capabilities. Its objects are made on
+ *     first use and take no transient arrays of this applet's.
+ *
  * ML-KEM-512 needs 1,380 bytes of transient work space. If the card has less
  * free, the applet still installs, with the hashes only, and answers 6A81 to
  * INS 0x20 and 0x21. Applet install data of one byte 0x01 asks for that
@@ -62,6 +67,7 @@ public final class PqDeskApplet extends Applet {
     private static final byte OPTION_HASHES_ONLY = 0x01;
 
     private final Keccak keccak;
+    private final Capabilities caps = new Capabilities();
     private MlKem512 mlkem;             // null when its work space didn't fit
     // The key and the ciphertext are in persistent memory: the cards have too
     // little RAM for them. The ciphertext is written once per decapsulation.
@@ -142,6 +148,10 @@ public final class PqDeskApplet extends Applet {
             for (short i = 0; i < n; i++) {
                 keccak.permute();
             }
+            return;
+        }
+        if (Capabilities.handles(ins)) {
+            caps.process(apdu, buf, ins);
             return;
         }
         if (ins == INS_MLKEM_LOAD || ins == INS_MLKEM_DECAPS) {

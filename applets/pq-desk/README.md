@@ -194,7 +194,7 @@ JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --re
 ## First card run (2026-12-06)
 
 A blank NXP JCOP 4 (P71D321, Java Card 3.0.5) on an NFC reader, contactless; the CAP built with
-Tools 26.1 as above, loaded through the project's bench process. The run took
+Tools 26.1 as above, loaded through the project's bench process and deleted after the run. The run took
 about four minutes with `--reps 3 --perm-reps 30`; every check passed and the card refused none of
 the tests. Times are measured on the computer, per command, so they include the contactless link.
 
@@ -218,8 +218,8 @@ bytes of RAM. Those answers mean the RAM ran out, not that the algorithm is miss
 
 ## Constant-time run on the card (2026-12-06)
 
-The same card, reader and CAP as the first card run, with `--ct 20`: 60 decapsulations in a
-shuffled order, under one fresh OpenSSL test key, with 8 valid ciphertexts and their 16 one-bit
+The same card, reader and CAP as the first card run, loaded again for this run and deleted after
+it, with `--ct 20`: 60 decapsulations in a shuffled order, under one fresh OpenSSL test key, with 8 valid ciphertexts and their 16 one-bit
 changes (`make-mlkem-vectors.py openssl-ct 8`). The run took 18 minutes. Every decapsulation gave
 its key: the encapsulated key for a valid ciphertext, J(z || c) for a modified one. Every one ran
 26 Keccak-f permutations. Times are of the decapsulation's last command, measured on the computer,
@@ -246,7 +246,8 @@ with the branch-free implicit rejection described above, at this resolution only
 proof of constant time, and power and electromagnetic side channels were not measured.
 
 The run's output and the time of every run are kept with the project's bench records, not in this
-repository.
+repository. After both runs the card was left blank: no applet of this project on it, and its card
+manager's keys unchanged.
 
 ## What comes next
 

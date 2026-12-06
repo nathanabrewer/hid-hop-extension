@@ -30,8 +30,9 @@ because on a card they live in persistent memory, where writes are slow and wear
 | `src/org/hidhop/pq/Capabilities.java` | The card's own cryptography, as a capability test: P-256 ECDSA, AES-256, SHA-256 per block, RSA-2048 and an algorithm sweep (see below) |
 | `test/org/hidhop/pq/KeccakDeskTest.java` | Checks the applet in jCardSim against the JDK's SHA-3 and Python's hashlib SHAKE, across every rate boundary and over several commands |
 | `test/org/hidhop/pq/MlKemDeskTest.java` | Checks decapsulation in jCardSim against vector files, and the arithmetic against exact formulas over every input |
+| `test/org/hidhop/pq/host/DecapsTimingDeskTest.java` | Checks the constant-time runner: its statistics against worked values, its classes, and that it sees a delay added on purpose to one class |
 | `make-mlkem-vectors.py` | Makes those vector files from NIST's published FIPS 203 vectors and from fresh OpenSSL keys |
-| `host/org/hidhop/pq/host/` | `CardTiming`, the timing runner, with a jCardSim transport for desk runs and a PC/SC one for a card; `CardCapabilities`, its checks of the card's own cryptography |
+| `host/org/hidhop/pq/host/` | `CardTiming`, the timing runner, with a jCardSim transport for desk runs and a PC/SC one for a card; `CardCapabilities`, its checks of the card's own cryptography; `DecapsTiming`, the constant-time runs |
 | `run-card-timing.sh` | Builds and runs `CardTiming` |
 | `build-cap.sh` | Builds the CAP file with Oracle's Java Card Development Kit Tools and checks it with the kit's verifier |
 
@@ -106,6 +107,9 @@ project's releases; not kept here), and ML-KEM-512 vectors from at least one of:
 - OpenSSL 3.5 or newer on the PATH (or named by `OPENSSL`): 8 fresh keys, each with its
   encapsulation and the same ciphertext with one bit flipped.
 
+With OpenSSL the script also tests the constant-time runner (below) in jCardSim, on one fresh key
+with 4 encapsulations and their one-bit changes.
+
 ```
 JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar MLKEM_ACVP_JSON=/path/to/internalProjection.json \
   applets/pq-desk/run-desk-tests.sh
@@ -148,8 +152,34 @@ JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --li
 JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --reader <part of name> vectors.txt --reps 3 --perm-reps 30 [--max-perm 16]
 ```
 
-On macOS the runner points the JDK at the system's PC/SC library itself. The PC/SC transport has not
-run against a reader yet.
+On macOS the runner points the JDK at the system's PC/SC library itself. The PC/SC transport ran
+the first card run below.
+
+- **Constant-time runs.** `--ct <runs per class>` runs only ML-KEM-512 decapsulation, many times,
+  under one test key, in three classes: valid ciphertexts, ciphertexts with one bit flipped in the
+  u part (bytes 0 to 639), and ciphertexts with one bit flipped in the v part (bytes 640 to 767).
+  A modified ciphertext has to give the implicit-rejection key J(z || c), in the same time as a
+  valid one. A comparison of the re-encrypted ciphertext that stopped at the first differing byte
+  would make the u class faster than the v class; a branch on the comparison's result would set
+  both apart from the valid class. The runs go in a shuffled order (its seed is printed), so a
+  drift in the reader or the card's clock falls on all three classes alike. Each result is
+  checked, and so is the number of Keccak-f permutations in each run. For each pair of classes
+  the runner gives the difference of the means and of the medians of the last command, Welch's t,
+  and either "a difference was seen" (|t| of 4.5 or more, the threshold dudect uses) or the
+  smallest difference that would have shown at that run count. `--ct-csv <file>` writes every
+  run's times. `make-mlkem-vectors.py openssl-ct [count]` makes the vectors: one fresh key,
+  `count` encapsulations, and from each a copy with a bit of its first byte flipped and a copy with
+  a bit of its last byte flipped.
+
+  This is a timing test from the host, through the reader. It can show a difference; when none
+  shows, that is not a proof of constant time, only a bound at the reader's resolution. Power and
+  electromagnetic side channels are not measured. On the card timed on 2026-12-06 a decapsulation
+  takes 16.3 s, so 20 runs a class take about 16 minutes.
+
+```
+python3 -I applets/pq-desk/make-mlkem-vectors.py openssl-ct 8 > ct-vectors.txt
+JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --reader <part of name> ct-vectors.txt --ct 20 --ct-csv ct-runs.csv
+```
 
 - **CAP file.** `build-cap.sh` compiles for Java 8 against the Java Card 3.0.5 API and converts with
   Oracle's Java Card Development Kit Tools (26.1) for target 3.0.5 with int support, then runs the
@@ -187,8 +217,9 @@ bytes of RAM. Those answers mean the RAM ran out, not that the algorithm is miss
 
 ## What comes next
 
-1. Whether the decapsulation runs in constant time on the card: many more runs of valid and
-   modified ciphertexts, and a look at where the 11 s outside Keccak goes.
+1. Whether the decapsulation runs in constant time on the card: the constant-time runs above, on
+   the card. The runner is tested at the desk; the card run waits for a bench sitting.
+2. Where the 11 s outside Keccak goes.
 
 ## Credits
 

@@ -9,6 +9,7 @@
 
     python3 -I make-mlkem-vectors.py acvp internalProjection.json
     python3 -I make-mlkem-vectors.py openssl [count]
+    python3 -I make-mlkem-vectors.py openssl-ct [count]
 
 acvp: NIST's published FIPS 203 vectors (the ACVP-Server project's
 ML-KEM-encapDecap-FIPS203 internalProjection.json, public domain): its
@@ -20,6 +21,12 @@ implementation: each key's encapsulation, and the same ciphertext with one
 bit flipped, whose key must be the implicit-rejection key J(z || c). That
 key is computed here with hashlib and checked against OpenSSL's own
 decapsulation. All keys are throwaway test keys.
+
+openssl-ct: one fresh key and many ciphertexts for it, for the timing runs
+(CardTiming --ct): count encapsulations (default 8), and from each a copy
+with one bit of its first byte flipped (in the u part) and a copy with one
+bit of its last byte flipped (in the v part). A comparison that stopped at
+the first differing byte would take longest on the last.
 """
 import hashlib
 import json
@@ -54,30 +61,68 @@ def acvp(path):
                 print("keycheck", src, t["dk"].lower(), 1 if t["testPassed"] else 0)
 
 
-def openssl(count):
-    exe = os.environ.get("OPENSSL", "openssl")
-    with tempfile.TemporaryDirectory() as d:
-        def run(*args):
-            subprocess.run([exe, *args], check=True, capture_output=True, cwd=d)
+class OpenSSL:
+    """OpenSSL's ML-KEM-512 in a temporary folder that holds the throwaway key."""
 
+    def __init__(self, d):
+        self.exe = os.environ.get("OPENSSL", "openssl")
+        self.d = d
+
+    def run(self, *args):
+        subprocess.run([self.exe, *args], check=True, capture_output=True, cwd=self.d)
+
+    def read(self, name):
+        with open(os.path.join(self.d, name), "rb") as f:
+            return f.read()
+
+    def new_key(self):
+        """A new key in k.pem (its public key in pub.pem); returns dk."""
+        self.run("genpkey", "-algorithm", "ML-KEM-512", "-out", "k.pem")
+        text = subprocess.run([self.exe, "pkey", "-in", "k.pem", "-text", "-noout"], check=True,
+                              capture_output=True, text=True, cwd=self.d).stdout
+        m = re.search(r"^dk:\n((?:\s+[0-9a-f:]+\n)+)", text, re.M)
+        dk = bytes.fromhex(re.sub(r"[\s:]", "", m.group(1)))
+        assert len(dk) == DK_LEN
+        self.run("pkey", "-in", "k.pem", "-pubout", "-out", "pub.pem")
+        return dk
+
+    def encap(self):
+        self.run("pkeyutl", "-encap", "-pubin", "-inkey", "pub.pem", "-out", "ct.bin", "-secret", "ss.bin")
+        return self.read("ct.bin"), self.read("ss.bin")
+
+    def flipped(self, dk, c, at):
+        """c with one random bit of byte `at` flipped, and its key: J(z || c), checked against OpenSSL."""
+        bad = bytearray(c)
+        bad[at] ^= 1 << random.randrange(8)
+        with open(os.path.join(self.d, "bad.bin"), "wb") as f:
+            f.write(bad)
+        self.run("pkeyutl", "-decap", "-inkey", "k.pem", "-in", "bad.bin", "-secret", "ss-bad.bin")
+        kb = self.read("ss-bad.bin")
+        assert kb == rejection_key(dk, bytes(bad)), "OpenSSL and J(z || c) disagree"
+        return bytes(bad), kb
+
+
+def openssl(count):
+    with tempfile.TemporaryDirectory() as d:
+        o = OpenSSL(d)
         for n in range(count):
-            run("genpkey", "-algorithm", "ML-KEM-512", "-out", "k.pem")
-            text = subprocess.run([exe, "pkey", "-in", "k.pem", "-text", "-noout"], check=True,
-                                  capture_output=True, text=True, cwd=d).stdout
-            m = re.search(r"^dk:\n((?:\s+[0-9a-f:]+\n)+)", text, re.M)
-            dk = bytes.fromhex(re.sub(r"[\s:]", "", m.group(1)))
-            assert len(dk) == DK_LEN
-            run("pkey", "-in", "k.pem", "-pubout", "-out", "pub.pem")
-            run("pkeyutl", "-encap", "-pubin", "-inkey", "pub.pem", "-out", "ct.bin", "-secret", "ss.bin")
-            c, k = (open(os.path.join(d, f), "rb").read() for f in ("ct.bin", "ss.bin"))
+            dk = o.new_key()
+            c, k = o.encap()
             print("decap", f"openssl-{n}", dk.hex(), c.hex(), k.hex())
-            bad = bytearray(c)
-            bad[random.randrange(CT_LEN)] ^= 1 << random.randrange(8)
-            open(os.path.join(d, "bad.bin"), "wb").write(bad)
-            run("pkeyutl", "-decap", "-inkey", "k.pem", "-in", "bad.bin", "-secret", "ss-bad.bin")
-            kb = open(os.path.join(d, "ss-bad.bin"), "rb").read()
-            assert kb == rejection_key(dk, bytes(bad)), "OpenSSL and J(z || c) disagree"
-            print("decap", f"openssl-{n}-flipped", dk.hex(), bytes(bad).hex(), kb.hex())
+            bad, kb = o.flipped(dk, c, random.randrange(CT_LEN))
+            print("decap", f"openssl-{n}-flipped", dk.hex(), bad.hex(), kb.hex())
+
+
+def openssl_ct(count):
+    with tempfile.TemporaryDirectory() as d:
+        o = OpenSSL(d)
+        dk = o.new_key()
+        for n in range(count):
+            c, k = o.encap()
+            print("decap", f"openssl-ct-{n}", dk.hex(), c.hex(), k.hex())
+            for where, at in (("first", 0), ("last", CT_LEN - 1)):
+                bad, kb = o.flipped(dk, c, at)
+                print("decap", f"openssl-ct-{n}-{where}-byte-flipped", dk.hex(), bad.hex(), kb.hex())
 
 
 if __name__ == "__main__":
@@ -85,5 +130,7 @@ if __name__ == "__main__":
         acvp(sys.argv[2])
     elif sys.argv[1:2] == ["openssl"]:
         openssl(int(sys.argv[2]) if len(sys.argv) > 2 else 8)
+    elif sys.argv[1:2] == ["openssl-ct"]:
+        openssl_ct(int(sys.argv[2]) if len(sys.argv) > 2 else 8)
     else:
         sys.exit(__doc__)

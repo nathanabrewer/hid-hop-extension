@@ -3,6 +3,7 @@
 #   JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar ./run-card-timing.sh --sim vectors.txt [--reps k] [--perm-reps k] [--skip-rsa]
 #   JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar ./run-card-timing.sh --reader <part of the reader's name> vectors.txt [--reps k] [--perm-reps k] [--skip-rsa]
 #   JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar ./run-card-timing.sh --list
+#   JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar ./run-card-timing.sh (--sim | --reader <part of the reader's name>) ct-vectors.txt --ct <runs per class> [--ct-csv file]
 # vectors.txt comes from make-mlkem-vectors.py. On a card the applet must
 # already be installed; this program only selects it and sends its own
 # commands (see host/org/hidhop/pq/host/CardTiming.java). It never

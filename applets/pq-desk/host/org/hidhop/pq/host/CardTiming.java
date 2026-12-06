@@ -26,6 +26,12 @@ import java.util.Random;
  * card a long time. After ML-KEM it tests the card's own cryptography (see
  * CardCapabilities).
  *     CardTiming --list
+ *     CardTiming (--sim | --reader <part of the reader's name>) vectors.txt --ct <runs per class> [--ct-csv file]
+ *
+ * --ct: only the constant-time runs of ML-KEM-512 decapsulation (see
+ * DecapsTiming), for one key and many ciphertexts, as
+ * make-mlkem-vectors.py openssl-ct makes them; --ct-csv writes every run's
+ * times to a file.
  *
  * vectors.txt is a file made by make-mlkem-vectors.py; its first valid
  * decapsulation gives the test key and ciphertext. All keys are test keys.
@@ -42,8 +48,8 @@ public final class CardTiming {
     private static final byte[] APPLET_INS = {0x01, 0x02, 0x03, 0x04, 0x0F, 0x10, 0x20, 0x21,
         0x30, 0x31, 0x40, 0x41, 0x42, 0x43, 0x44, 0x58, 0x59, 0x5A, 0x60};
     private static final HexFormat HEX = HexFormat.of();
-    private static final int DK_LEN = 1632;
-    private static final int CT_LEN = 768;
+    static final int DK_LEN = 1632;
+    static final int CT_LEN = 768;
     // Data per command: with the header and Le, 246 bytes, within the
     // 261-byte APDU buffer common on cards and in the desk simulator.
     static final int CHUNK = 240;
@@ -52,7 +58,7 @@ public final class CardTiming {
     private boolean selected;
     private int failures;
 
-    private CardTiming(Transport t) {
+    CardTiming(Transport t) {
         this.t = t;
     }
 
@@ -112,7 +118,7 @@ public final class CardTiming {
     }
 
     /** Sends data over several commands; returns the last response and, in times[0..1], the time of all and of the last. */
-    private byte[] sendAll(int ins, byte[] data, long[] times) throws Exception {
+    byte[] sendAll(int ins, byte[] data, long[] times) throws Exception {
         byte[] r = null;
         long start = System.nanoTime();
         long lastStart = start;
@@ -134,7 +140,7 @@ public final class CardTiming {
         return r;
     }
 
-    private int[] report() throws Exception {
+    int[] report() throws Exception {
         byte[] r = ok(send(apdu(0x0F, 0, 0, new byte[0], 0, 0)), "report");
         if (r.length != 17) {
             throw new IllegalStateException("report of " + r.length + " bytes; expected 17");
@@ -197,7 +203,7 @@ public final class CardTiming {
         return HEX.parseHex(out);
     }
 
-    private static byte[] rejectionKey(byte[] dk, byte[] c) throws Exception {
+    static byte[] rejectionKey(byte[] dk, byte[] c) throws Exception {
         byte[] in = new byte[32 + c.length];
         System.arraycopy(dk, DK_LEN - 32, in, 0, 32);
         System.arraycopy(c, 0, in, 32, c.length);
@@ -278,7 +284,8 @@ public final class CardTiming {
         System.out.println(stopped.isEmpty() ? "tests stopped early: none" : "tests stopped early: " + String.join("; ", stopped));
     }
 
-    private void runHashesAndKem(Path vectors, int reps, int permReps) throws Exception {
+    /** Checks the guard, selects the applet and prints its memory report, which it returns. */
+    private int[] open() throws Exception {
         System.out.println("target: " + t.describe());
         checkGuard();
         byte[] sel = new byte[5 + APPLET_AID.length];
@@ -296,6 +303,29 @@ public final class CardTiming {
                 + ", transient deselect " + mem(rep[4]) + ", persistent " + mem(rep[5]));
         System.out.println("free now: transient reset " + mem(rep[6]) + ", transient deselect " + mem(rep[7])
                 + ", persistent " + mem(rep[8]));
+        return rep;
+    }
+
+    /** The constant-time runs alone; returns DecapsTiming's t values (NaN if the runs stopped). */
+    double[] runConstantTime(Path vectors, int perClass, Path csv) throws Exception {
+        int[] rep = open();
+        double[][] ts = {{Double.NaN, Double.NaN, Double.NaN}};
+        section("ML-KEM-512 constant-time runs", () -> {
+            if (rep[2] != 1) {
+                throw new IllegalStateException("ML-KEM-512 is not available on this install");
+            }
+            ts[0] = new DecapsTiming(this).run(vectors, perClass, csv);
+        });
+        System.out.println(stopped.isEmpty() ? "tests stopped early: none" : "tests stopped early: " + String.join("; ", stopped));
+        return ts[0];
+    }
+
+    int failures() {
+        return failures;
+    }
+
+    private void runHashesAndKem(Path vectors, int reps, int permReps) throws Exception {
+        int[] rep = open();
 
         // The hash agrees with an independent implementation before anything is timed.
         section("SHA3-256 check", () -> {
@@ -418,6 +448,8 @@ public final class CardTiming {
         int permReps = -1;
         int maxPermArg = 16;
         boolean skipRsa = false;
+        int ctRuns = 0;
+        Path ctCsv = null;
         String reader = null;
         boolean sim = false;
         Path vectors = null;
@@ -434,19 +466,33 @@ public final class CardTiming {
                 permReps = Integer.parseInt(args[++i]);
             } else if (args[i].equals("--skip-rsa")) {
                 skipRsa = true;
+            } else if (args[i].equals("--ct") && i + 1 < args.length) {
+                ctRuns = Integer.parseInt(args[++i]);
+                if (ctRuns < 1) {
+                    vectors = null;
+                    break;
+                }
+            } else if (args[i].equals("--ct-csv") && i + 1 < args.length) {
+                ctCsv = Path.of(args[++i]);
             } else {
                 vectors = Path.of(args[i]);
             }
         }
-        if (sim == (reader != null) || vectors == null || reps < 1 || maxPermArg < 2 || maxPermArg > 255) {
-            System.err.println("usage: CardTiming (--sim | --reader <part of name>) vectors.txt [--reps k] [--perm-reps k] [--max-perm n] [--skip-rsa] | --list");
+        if (sim == (reader != null) || vectors == null || reps < 1 || maxPermArg < 2 || maxPermArg > 255
+                || (ctCsv != null && ctRuns == 0)) {
+            System.err.println("usage: CardTiming (--sim | --reader <part of name>) vectors.txt [--reps k] [--perm-reps k] [--max-perm n] [--skip-rsa]"
+                    + " | (--sim | --reader <part of name>) vectors.txt --ct <runs per class> [--ct-csv file] | --list");
             System.exit(2);
         }
         CardTiming ct;
         try (Transport t = sim ? new SimTransport(APPLET_AID) : new PcscTransport(reader)) {
             ct = new CardTiming(t);
             ct.maxPerm = maxPermArg;
-            ct.runAll(vectors, reps, permReps > 0 ? permReps : reps, skipRsa);
+            if (ctRuns > 0) {
+                ct.runConstantTime(vectors, ctRuns, ctCsv);
+            } else {
+                ct.runAll(vectors, reps, permReps > 0 ? permReps : reps, skipRsa);
+            }
         }
         System.out.println("failures: " + ct.failures);
         System.exit(ct.failures == 0 ? 0 : 1);

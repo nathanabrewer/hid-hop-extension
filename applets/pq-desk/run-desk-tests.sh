@@ -32,3 +32,12 @@ if [ -z "$vectors" ]; then
 fi
 # shellcheck disable=SC2086
 java -cp "$out:$JCARDSIM_JAR" org.hidhop.pq.MlKemDeskTest $vectors
+
+# The constant-time runner (CardTiming --ct), on one OpenSSL key and many
+# ciphertexts for it.
+if "${OPENSSL:-openssl}" list -kem-algorithms 2>/dev/null | grep -qi 'ml-kem-512'; then
+  python3 -I "$here/make-mlkem-vectors.py" openssl-ct 4 > "$out/openssl-ct.txt"
+  java -cp "$out:$JCARDSIM_JAR" org.hidhop.pq.host.DecapsTimingDeskTest "$out/openssl-ct.txt"
+else
+  echo "constant-time runner not tested: it needs OpenSSL 3.5 or newer on the PATH" >&2
+fi

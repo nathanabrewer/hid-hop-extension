@@ -148,7 +148,7 @@ type it. It never holds a password and never fills a page.
 | `scripts/` | card tools: `probe_card.py`, `card_survey.py`, `javacard_check.py`, `card_pin.py`; `install_native_host.sh` for development |
 | `tools/` | `signing-console/` (RFC 9421 request signing with a card-opened session), `card-on-phone/`, `exercises/` (try the card path at your desk, with live timings: `.venv/bin/python tools/exercises/server.py`, then http://localhost:18788/) |
 | `tests/` | the tests below |
-| `applets/pq-desk/` | desk prototype measuring post-quantum building blocks as Java Card applet code (no keys, not loaded onto cards); its own README |
+| `applets/pq-desk/` | desk prototype measuring post-quantum building blocks as Java Card applet code: Keccak, ML-KEM-512 decapsulation (test keys only, not loaded onto cards); its own README |
 | `docs/` | what the Cryptnox card can do, FIDO2 on a blank Java Card, the virtual-HID research, how password managers hook WebAuthn, and the [research](docs/card-research.md) the project started from |
 | `reference/` | the dongle's continuous-signing design and demo; `signature_input.py`, the strict Signature-Input reader both reference verifiers use |
 

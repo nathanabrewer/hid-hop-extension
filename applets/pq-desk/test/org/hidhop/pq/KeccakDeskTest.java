@@ -141,7 +141,8 @@ public final class KeccakDeskTest {
         hash(0x04, 32, new byte[800], 255);
         rep = toInts(send(0x0F, 0, 0, new byte[0], 0, 0));
         check("SHAKE256 of 800 bytes (ML-KEM-512's J) runs 6 permutations", rep[0] == 6, "ran " + rep[0]);
-        check("transient memory: 210 bytes (state 200, counters 10)", rep[1] == 210, rep[1] + " bytes");
+        check("transient memory: 1,592 bytes (Keccak state 200 and counters 10, ML-KEM work space 1,280"
+                + " and small values 100, the applet's receive counter 2)", rep[1] == 1592, rep[1] + " bytes");
 
         System.out.println("failures: " + failures);
         System.exit(failures == 0 ? 0 : 1);

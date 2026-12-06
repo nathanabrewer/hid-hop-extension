@@ -89,6 +89,21 @@ def run(ctx, mode):
     title, pill, note = latest(pg)
     check(f"{mode}: Close ends the session on both sides",
           pill == "OK" and "The server forgot the session." in note and server_sessions(pg) == n - 1, (title, pill, note))
+    # A sign-in the server refuses after the signer opened its session: the
+    # page lets the session go on the signer too (CLOSE) and overwrites its
+    # copy of the handle.
+    pg.route("**/api/session/finish", lambda route: route.fulfill(
+        status=200, content_type="application/json", body='{"ok": false, "error": "refused for the test"}'))
+    pg.click("#bOpen")
+    pg.wait_for_timeout(1500)     # not time.sleep: the route's handler runs while Playwright waits
+    pg.unroute("**/api/session/finish")
+    title, pill, note = latest(pg)
+    gone = pg.evaluate("session === null && (mode === 'browser' ? !browserCard.active : true)")
+    if mode == "helper":
+        st = json.loads(urllib.request.urlopen(urllib.request.Request(HELPER + "/status", headers={"Origin": CONSOLE})).read())
+        gone = gone and st.get("session") is False
+    check(f"{mode}: a sign-in the server refuses: the page and the {mode if mode == 'helper' else 'page signer'} let the session go",
+          pill == "FAILED" and "refused for the test" in note and gone, (title, pill, note, gone))
     if mode == "helper":
         click("#bOpen", 1.5)
         urllib.request.urlopen(urllib.request.Request(HELPER + "/fake/remove", data=b"{}", method="POST",
@@ -120,6 +135,105 @@ with sync_playwright() as p:
     check("page: computes the shared challenge vector",
           got[0] == "47d5db0c44bf2d0843db295047525ccf2d42c46c262680b60b94fba3c7f1dd81", got[0])
     check("page: computes the shared handle vector", got[1] == "de4b9d57e7d0d006b5b40c5568a95364", got[1])
+
+    # The page signer's base rules: the helper's (check_base), case by case.
+    cases = pg.evaluate("""() => {
+        const O = location.origin, K = '00112233aabbccdd', N = 7, C = 1767225600;
+        const inner = '("@method" "@target-uri" "content-digest" "content-type")';
+        const issued = `;created=${C};nonce="${N}";keyid="${K}";alg="ecdsa-p256-sha256"`;
+        const L = ['"@method": POST', `"@target-uri": ${O}/api/transfer`, '"content-digest": sha-256=:AAAA:', '"content-type": application/json'];
+        const base = (params, lines = L) => new TextEncoder().encode([...lines, `"@signature-params": ${params}`].join('\\n'));
+        const t = (params, lines) => checkBase(base(params, lines), N, C, K, O);
+        const n16 = ['@method', '@target-uri', ...Array.from({length: 14}, (_, k) => `x-h${k}`)];
+        const l16 = [L[0], L[1], ...Array.from({length: 14}, (_, k) => `"x-h${k}": ${k}`)];
+        const list = names => '(' + names.map(n => `"${n}"`).join(' ') + ')';
+        return {
+          ordinary: t(inner + issued),
+          plainTag: t(inner + issued + ';tag="batch-1"'),
+          sigParams: t('("@method" "@target-uri" "@signature-params")' + issued, [L[0], L[1], '"@signature-params": x']),
+          cr: t(inner + issued, [L[0], L[1], L[2], L[3] + '\\r']),
+          nonAscii: t(inner + issued, [L[0], L[1], L[2], L[3] + '\\u202e']),
+          fragment: t(inner + issued, [L[0], L[1] + '#x', L[2], L[3]]),
+          queryNoPath: t(inner + issued, [L[0], `"@target-uri": ${O}?x`, L[2], L[3]]),
+          sixteen: t(list(n16) + issued, l16),
+          seventeen: t(list([...n16, 'x-h99']) + issued, [...l16, '"x-h99": 99']),
+          atInName: t('("@method" "@target-uri" "a@b")' + issued, [L[0], L[1], '"a@b": 1']),
+          expires: t(inner + issued + `;expires=${C + 60}`),
+          tagColon: t(inner + issued + ';tag="a:b"'),
+          hiddenParams: t(inner + issued + ';tag="x;created=1999999999;nonce=4000000000"'),
+          nonceTwice: t(inner + ';nonce="999"' + issued),
+          ownNonce: t(inner + `;created=${C};nonce="${N + 5}";keyid="${K}";alg="ecdsa-p256-sha256"`),
+          otherOrigin: t(inner + issued, [L[0], '"@target-uri": https://bank.example/api', L[2], L[3]]),
+        };
+    }""")
+    want = {"ordinary": 0, "plainTag": 0, "sigParams": 1, "cr": 1, "nonAscii": 1, "fragment": 3, "queryNoPath": 3,
+            "sixteen": 0, "seventeen": 1, "atInName": 1, "expires": 1, "tagColon": 1, "hiddenParams": 1,
+            "nonceTwice": 1, "ownNonce": 5, "otherOrigin": 3}
+    check("page signer: refuses and signs exactly what the helper does (16 cases)", cases == want,
+          {k: (cases.get(k), v) for k, v in want.items() if cases.get(k) != v})
+
+    # The page signer's clocks: a session ends when performance.now() and
+    # Date.now() part by more than 2 s, or at its time limit; ACTIVATE
+    # refuses cross-origin client data; every signature is low-S.
+    clock = pg.evaluate("""async () => {
+        async function open(clientExtra = {}) {
+          const s = new BrowserSigner(); let m = 1000, w = 1767225600000;
+          s.now = () => m; s.wall = () => w;
+          const [, r] = await s.call(0x01);
+          const pub = r.slice(8), nonce = crypto.getRandomValues(new Uint8Array(16)), ttl = 60, time = 1767225600n;
+          const be = new Uint8Array(12); new DataView(be.buffer).setUint32(0, ttl); new DataView(be.buffer).setBigUint64(4, time);
+          const want = await sha256(cat(SESSION_TAG, nonce, pub, be));
+          const cdj = new TextEncoder().encode(JSON.stringify({type: 'webauthn.get', challenge: b64u(want), origin: location.origin, ...clientExtra}));
+          const secret = crypto.getRandomValues(new Uint8Array(16));
+          const body = cat(new Uint8Array([16]), nonce, le(ttl, 4), le(Number(time), 8), secret, cdj);
+          const [st, a] = await s.call(0x02, body);
+          const handle = st ? null : await makeHandle(secret, a.slice(4, 20));
+          return {s, st, handle, move: (dm, dw) => { m += dm; w += dw; }};
+        }
+        const begin = async o => (await o.s.call(0x03, o.handle))[0];
+        const out = {};
+        let o = await open(); out.opened = o.st; out.fresh = await begin(o);
+        o.move(0, 3600000); out.slept = [await begin(o), o.s.active];
+        o = await open(); o.move(0, -10000); out.setBack = await begin(o);
+        o = await open(); o.move(1000, 2000); out.slew = await begin(o);
+        o = await open(); o.move(61000, 61000); out.expired = [await begin(o), o.s.active, o.s.key === null];
+        out.crossOrigin = (await open({crossOrigin: true})).st;
+        out.topOrigin = (await open({topOrigin: 'https://other.example'})).st;
+        // 24 signatures: every s at most n/2.
+        o = await open(); let high = 0;
+        for (let k = 0; k < 24; k++) {
+          const [, b] = await o.s.call(0x03, o.handle);
+          const dv = new DataView(b.buffer, b.byteOffset), nonce = dv.getUint32(0, true), created = Number(dv.getBigUint64(4, true));
+          const params = `("@method" "@target-uri");created=${created};nonce="${nonce}";keyid="${hex(o.s.sid)}";alg="ecdsa-p256-sha256"`;
+          const base = new TextEncoder().encode(`"@method": GET\\n"@target-uri": ${location.origin}/x\\n"@signature-params": ${params}`);
+          const [st, sig] = await o.s.call(0x08, cat(o.handle, base));
+          if (st || BigInt('0x' + hex(sig.slice(32, 64))) > P256_N / 2n) high++;
+        }
+        out.highS = high;
+        return out;
+    }""")
+    check("page signer: opens a session with injected clocks", clock["opened"] == 0 and clock["fresh"] == 0, clock)
+    check("page signer: after a sleep (wall clock 1 h ahead) the session ends", clock["slept"] == [2, False], clock)
+    check("page signer: the wall clock set 10 s back ends the session", clock["setBack"] == 2, clock)
+    check("page signer: a 1 s step within the 2 s allowed keeps it", clock["slew"] == 0, clock)
+    check("page signer: past its time limit, 0x02 and the key dropped", clock["expired"] == [2, False, True], clock)
+    check("page signer: ACTIVATE refuses crossOrigin client data", clock["crossOrigin"] == 3, clock)
+    check("page signer: ACTIVATE refuses client data with topOrigin", clock["topOrigin"] == 3, clock)
+    check("page signer: 24 of 24 signatures are low-S", clock["highS"] == 0, clock)
+
+    # A ?helper= address other than localhost is ignored, and the page says so.
+    # (Browser mode: the page then never calls the default helper port.)
+    pg2 = guard(ctx, ctx.new_page(), transport="nfc", hasUserVerification=False, isUserVerified=False)
+    pg2.goto(f"{CONSOLE}/?mode=browser&helper=https://attacker.example")
+    time.sleep(0.3)
+    used = pg2.evaluate("HELPER")
+    check("page: ?helper=https://attacker.example is ignored and the page says so",
+          used == "http://localhost:8767" and pg2.inner_text(".exch b") == "Helper address ignored", used)
+    pg2.close()
+    with urllib.request.urlopen(CONSOLE + "/") as r:
+        csp, xfo = r.headers.get("Content-Security-Policy"), r.headers.get("X-Frame-Options")
+    check("console: the page is sent with frame-ancestors 'none' and X-Frame-Options DENY",
+          csp == "frame-ancestors 'none'" and xfo == "DENY", (csp, xfo))
     run(ctx, "helper")
     b.close()
 

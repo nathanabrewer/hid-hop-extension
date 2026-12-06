@@ -159,8 +159,9 @@ cd helper-swift && swift test                 # the WebAuthn client, PIN protoco
 swift run hidhop-host --status                # which reader and card this Mac sees
 
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python tests/test_flow.py           # the localhost helper's session rules (protocol v2), software card (ports 18766/18767)
-.venv/bin/python tests/signature_params_test.py   # signature parameters read as the signer read them
+.venv/bin/python tests/test_flow.py           # the localhost helper's session rules (protocol v2), software card (free ports)
+.venv/bin/python tests/signature_params_test.py   # signature parameters and base rules, as the signers read them
+(cd tests && ../.venv/bin/python loopback_binding_test.py)   # helper and console hold 127.0.0.1 and ::1, answer only to localhost
 .venv/bin/python tests/dongle_link_test.py    # the relay accepts one line shape and nothing else
 node tests/hopctx_test.js                     # the relay message format against an independent vector
 ```

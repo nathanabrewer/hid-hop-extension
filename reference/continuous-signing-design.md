@@ -61,7 +61,9 @@ Status byte first in every answer. The same frames as the dongle's.
 Statuses: 0x00 ok, 0x01 invalid, 0x02 no session, 0x03 not authorized,
 0x04 expired, 0x05 parameters mismatch, 0x06 too long, 0x07 clock, 0x08
 random, 0x09 no card on the reader (the dongle uses 0x09 for its log), 0x0A
-issued values too old.
+issued values too old. A session past its time limit has ended, so the
+helper, like the stick, answers 0x02 to every message after it; 0x04 is
+kept for other signers.
 
 Shared vectors, which the dongle, the helper, the console's server and its
 page all compute: server_nonce 00..0f, pub 40..7f, ttl 900, server_time
@@ -71,6 +73,13 @@ page_secret a0..af and half b0..bf give the handle
 `de4b9d57e7d0d006b5b40c5568a95364`.
 
 ## 4. What the helper enforces
+
+- **Where it listens.** The page calls `http://localhost:8767`, and
+  `localhost` can resolve to 127.0.0.1 or ::1. The helper holds the port on
+  both, with address and port reuse off, and refuses to start if either is
+  taken (it closes whatever it bound and says why). Every request must carry
+  `Host: localhost:8767`; any other name, an IP literal included, gets 421,
+  so a DNS name rebound to this computer reaches nothing.
 
 - **No session without a real sign-in.** ACTIVATE needs the client data the
   card signed through this helper, for the same origin, with presence, in the
@@ -87,20 +96,44 @@ page_secret a0..af and half b0..bf give the handle
   generator, never raw generator output. Every later message starts with
   the handle, compared in constant time. A wrong, short or missing handle
   while a session is open ends that session and gets 0x02, the same answer
-  as when no session is open, so the sender learns nothing. The handle is
-  never logged, and its buffer is overwritten when the session ends.
+  as when no session is open, so the sender learns nothing. The right handle
+  from another allowed page origin has leaked: it gets 0x03 and the session
+  ends. The handle is never logged, and its buffer is overwritten when the
+  session ends.
 - **Its own nonce and time.** The nonce is a per-session counter from 1. The
   helper refuses a base whose parameters differ from what it issued, and
   signs issued values only within 5 seconds of issuing them (0x0A, after
   which the page asks again with BEGIN). Each signing attempt spends the
   issued values, whatever its outcome.
+- **The stick's base rules.** A base is at most 1536 bytes of printable
+  ASCII and line breaks; one line per covered component, in the listed
+  order, then the parameters; at most 16 components, each named `@?[a-z0-9._-]+`,
+  listed once, never `@signature-params`; parameters read structurally (RFC
+  8941 strings and integers), exactly `created`, `nonce`, `keyid`, `alg` and
+  an optional `tag`, each once; no `#` in the target. Three rules are
+  stricter than the stick's, and stay so: `expires` is refused (freshness
+  comes from `created`, and the verifiers refuse it too); a tag is at most 64
+  of `A-Z a-z 0-9 . _ -` (the stick also takes `:` and `/`); and the target
+  must have a path after the origin (the stick also takes `origin?query`).
+  The page signer applies the same rules.
 - **One origin.** Only requests whose `@target-uri` is on the origin that
   opened the session are signed, and a message whose Origin header names
   another origin is refused. (A local program can send any Origin header; the
-  handle, not the header, is what keeps it out of the session.)
+  handle, not the header, is what keeps it out of the session. A program
+  that held the port before the helper started is outside what the handle
+  covers: see section 6.)
 - **Ends.** Lifting the card off the reader, the time limit (at most 8
-  hours), CLOSE, a message without the handle, or a new PREPARE (logged as
-  "replaced") ends the session. Its key and handle are not reused.
+  hours), CLOSE, a message without the handle, the handle from another
+  origin, a new PREPARE (logged as "replaced"), or the computer's two clocks
+  parting (below) ends the session. A watcher checks twice a second, so the
+  key goes at the time limit even when no message comes. Its key and handle
+  are not reused.
+- **Sleep and clock changes.** Every interval runs on the monotonic clock,
+  which stops while the computer sleeps. Beside it the helper keeps the wall
+  clock: when the two have moved apart by more than 2 seconds since
+  ACTIVATE, in either direction (a sleep, or the clock set), the session
+  ends, as the stick's does when USB suspends. A sign-in from before such a
+  change opens nothing after it.
 - **The generator.** Every draw for a session key and for the helper's half
   passes a draw check across sessions: a draw of one repeated byte, or one
   whose first 16 bytes repeat any of the last 64, fails it, and nothing more
@@ -108,9 +141,11 @@ page_secret a0..af and half b0..bf give the handle
   last 64, or equals the session key's own x, is not sent (0x08) and ends
   the session. A failed draw at ACTIVATE opens nothing and drops the
   prepared key.
-- **What it shows.** `GET /status` tells an allowed page only whether a
-  session is open. The session's details go only to the page holding its
-  handle (INFO).
+- **What it shows.** `GET /status` gives the reader, the card and recent
+  events only to an allowed page origin; any other caller learns only that
+  the helper runs. The events never name an origin or a session. Whether a
+  session is open is told only to the origin that opened it. The session's
+  details go only to the page holding its handle (INFO).
 
 ## 5. What the server does
 
@@ -130,7 +165,18 @@ page_secret a0..af and half b0..bf give the handle
   the direction that refuses more; a verified request further ahead makes the
   server forget the session. `expires` is refused: freshness comes from
   `created`. The nonce must rise. A session idle for 10 minutes is forgotten.
-- Every interval is measured on the server's monotonic clock.
+- Every interval is measured on the server's monotonic clock, with the wall
+  clock beside it: when the two part by more than 2 seconds between
+  requests (a sleep, or the clock set), every session and pending sign-in is
+  forgotten.
+- Only low-S signatures are accepted, so one signature has one form, and
+  `created` must be 1 to 999999999999999.
+- Like the helper, the console holds its port on 127.0.0.1 and ::1, refuses
+  to start if either is taken, and answers only `Host: localhost:<port>`
+  (421 otherwise). A POST whose Origin is another page's is refused (403),
+  so another site can't fill its pending sign-ins. Its page is sent with
+  `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options:
+  DENY`.
 
 ## 6. Limits to state plainly
 
@@ -141,9 +187,22 @@ page_secret a0..af and half b0..bf give the handle
   on the same computer that can read its memory can sign with the key. These
   limits belong to the helper; the dongle keeps its key and its clock to
   itself.
-- The helper's monotonic clock does not count time the computer sleeps. After
-  a sleep, a verifier on another machine sees `created` as old and refuses the
-  requests: sign in again.
+- The monotonic clocks do not count time the computer sleeps. The helper,
+  the page signer and the console end their sessions when wall and
+  monotonic time part by more than 2 seconds, so a sleep ends a session
+  instead of stretching its limits: sign in again after waking. A change of
+  less than 2 seconds passes.
+- **A program that holds the port first.** The helper refuses to start
+  beside a program holding 8767 on either loopback address, and no program
+  can take either address once it runs. But a program that holds the port
+  before the helper starts, or while it is stopped, receives whatever the
+  page sends there, the page secret included: the handle does not cover it.
+  The helper's refusal to start is the sign of it.
+- **Framing is the page's check.** On the card path the helper writes the
+  client data itself from the Origin header, so `crossOrigin` is always false
+  there and the helper cannot tell whether another site frames the page. The
+  console page refuses to be framed (`frame-ancestors 'none'`); a page using
+  the helper must do the same.
 - While a session is open, the helper signs whatever that origin's page asks,
   with no tap per request. That is what "continuous" means; the time limit,
   the single origin and the card on the reader bound it.

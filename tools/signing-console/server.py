@@ -10,6 +10,12 @@ memory. A real service authenticates its users, keys sessions to them, and
 keeps the checks below.
 
 Serves the console page and a small "bank" API on http://localhost:8766.
+`localhost` can resolve to 127.0.0.1 or ::1, and a program holding the other
+address would get the console's origin. So the server holds the port on both
+loopback addresses, without sharing it, and refuses to start if either is
+taken. The page stays at localhost because a WebAuthn RP ID cannot be an IP
+address. Every request must name localhost and the port in its Host header,
+and a POST from another page origin is refused.
 Every /api/* call except the sign-in endpoints must carry an RFC 9421
 signature made with the session key (signing-session protocol v2, see
 reference/continuous-signing-design.md). Each response reports the checks
@@ -23,9 +29,11 @@ State is in memory: restart the server to forget passkeys and sessions.
 """
 import base64
 import collections
+import errno
 import hashlib
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -56,6 +64,9 @@ PENDING_AGE_S = 120        # how long a started sign-in may take to finish
 IDLE_S = 600               # a session with no accepted request for this long is forgotten
 CLOCK_CHECK_S = 5          # a session's first request, the clock check, must come within this
 DRIFT_PPM = 600            # allowance for the signer's clock rate (see verify)
+CLOCK_SLIP_S = 2           # wall and monotonic time may part by this much (see forget_stale)
+SF_INT_MAX = 999_999_999_999_999            # the largest RFC 8941 integer
+P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 # Every interval here (sign-in time, clock check, age, drift, idle, lifetime)
 # is measured on time.monotonic(), which a change to the computer's clock
 # does not move. The wall clock gives only server_time, the label the
@@ -77,6 +88,7 @@ sessions = {}              # sid -> {sid, key, expires, offset, clock_token, clo
 reg_state = {}
 ledger = {"checking": 1000, "savings": 250}
 log = collections.deque(maxlen=300)
+clock_ref = None           # (wall, monotonic) at the last forget_stale
 
 
 def note(msg, level="info"):
@@ -112,14 +124,30 @@ def session_challenge(server_nonce, session_pub, ttl, server_time):
                           + server_time.to_bytes(8, "big")).digest()
 
 
-def forget_stale(now=None):
+def forget_stale(now=None, wall=None):
     """Drop sign-ins started more than PENDING_AGE_S ago, sessions whose
     clock check did not come in time, and sessions idle for more than IDLE_S
     or past their lifetime. A session the signer has ended (the card lifted,
     a message without its handle) can no longer sign a close, so the idle
-    limit is what makes the server stop trusting its key soon."""
+    limit is what makes the server stop trusting its key soon.
+
+    The monotonic clock stops while the computer sleeps, which would stretch
+    every one of those limits. So the wall clock is kept beside it: if the
+    two have moved apart by more than CLOCK_SLIP_S since the last call (a
+    sleep, or the clock set), every session and pending sign-in is
+    forgotten."""
+    global clock_ref
     now = time.monotonic() if now is None else now
+    wall = time.time() if wall is None else wall
     with lock:
+        ref, clock_ref = clock_ref, (wall, now)
+        if ref and abs((wall - ref[0]) - (now - ref[1])) > CLOCK_SLIP_S:
+            if sessions or pending:
+                note(f"the computer slept or its clock changed: {len(sessions)} sessions and "
+                     f"{len(pending)} sign-ins forgotten", "bad")
+            sessions.clear()
+            pending.clear()
+            return
         for sid in [k for k, p in pending.items() if now - p["started"] > PENDING_AGE_S]:
             del pending[sid]
         for sid in [k for k, s in sessions.items()
@@ -218,6 +246,8 @@ def verify(handler, body, now=None):
         check("Signature-Input parses", False, str(e))
         return False, checks, None
     check("Signature-Input parses", True, f"keyid {keyid}, nonce {nonce}")
+    if not check("created is a time a signer can issue", 1 <= created <= SF_INT_MAX, str(created)):
+        return False, checks, None
     with lock:
         s = sessions.get(keyid)
     if not check("keyid is a session a FIDO2 sign-in vouched for", s, keyid):
@@ -278,12 +308,16 @@ def verify(handler, body, now=None):
     try:
         if len(raw) != 64:
             raise ValueError("an ecdsa-p256-sha256 signature is 64 bytes")
+        # Signers send low S; the other form of the same signature would be a
+        # second copy the nonce check lets through once.
+        if int.from_bytes(raw[32:], "big") > P256_N // 2:
+            raise ValueError("high S")
         der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
         s["key"].verify(der, base.encode(), ec.ECDSA(hashes.SHA256()))
         good = True
     except (InvalidSignature, ValueError, IndexError):
         good = False
-    if not check("signature verifies (ecdsa-p256-sha256)", good, "over method, URL, digest, type"):
+    if not check("signature verifies (ecdsa-p256-sha256, low S)", good, "over method, URL, digest, type"):
         return False, checks, s
     if too_far_ahead:
         with lock:
@@ -346,12 +380,32 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
 
+    def host_ok(self):
+        """The request must name this server as localhost and its port (or
+        the public name set in CONSOLE_ORIGIN, behind a proxy): a page
+        reaching it under another name (a DNS name rebound to this computer,
+        an IP literal) is not the console's origin."""
+        host = self.headers.get("Host")
+        if host in (f"localhost:{self.server.server_address[1]}", urlparse(ORIGIN).netloc):
+            return True
+        note(f"{self.command} {self.path}: refused, Host {host!r}", "bad")
+        self.send(421, {"error": "the console answers only to its own origin"})
+        return False
+
     def do_GET(self):
+        if not self.host_ok():
+            return
+        forget_stale()
         if self.path.split("?", 1)[0] in ("/", "/index.html"):
             page = (HERE / "index.html").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(page)))
+            # No other site may frame the console: on the card path no tap
+            # is needed per request, so a framing page could make clicks land
+            # on "Open session" or "Transfer".
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
             self.wfile.write(page)
         elif self.path.startswith("/api/log"):
@@ -363,12 +417,19 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/status":
             self.send(200, {"credentials": len(creds), "sessions": len(sessions)})
         elif self.path == "/api/balance":
-            forget_stale()
             self.protected(b"", lambda s, body: dict(ledger))
         else:
             self.send(404, {"error": "not found"})
 
     def do_POST(self):
+        if not self.host_ok():
+            return
+        # Browsers send Origin with every POST. One from another page origin
+        # is refused before it is read, so no other site can start sign-ins
+        # here (and fill the pending limit) or register a passkey.
+        if self.headers.get("Origin") not in (None, ORIGIN):
+            note(f"POST {self.path}: refused, Origin {self.headers.get('Origin')!r}", "bad")
+            return self.send(403, {"error": "only the console's own page may post here"})
         body = self.body()
         forget_stale()
         try:
@@ -421,9 +482,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True, "sid": sid, "expires_in": ttl,
                                        "clock_token": token})
             if self.path == "/api/session/clock":
-                # The clock check: the session's first signed request, with
-                # the token as its tag (see activate_session). It does
-                # nothing else.
+                # The clock check is the session's first signed request, with
+                # the token as its tag, whichever endpoint it goes to (see
+                # verify). This endpoint is for a clock check that does
+                # nothing else, which is how the page makes it.
                 return self.protected(body, lambda s, b: {"clock": "set"})
             if self.path == "/api/session/close":
                 return self.protected(body, lambda s, b: close_session(s))
@@ -460,7 +522,48 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, {"ok": True, "checks": checks, "result": result}, ms)
 
 
+class _Loopback4(ThreadingHTTPServer):
+    # Never share the port: with address or port reuse, another program
+    # could hold it beside the console.
+    allow_reuse_address = False
+    allow_reuse_port = False
+
+
+class _Loopback6(_Loopback4):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
+
+
+def bind_loopback(port, handler=None):
+    """Bind `port` on 127.0.0.1 and ::1. Refuses (SystemExit) if either is
+    taken, closing what it bound; a computer with no IPv6 loopback serves
+    127.0.0.1 alone, since nothing can hold ::1 there either."""
+    servers = []
+    for cls, host in ((_Loopback4, "127.0.0.1"), (_Loopback6, "::1")):
+        try:
+            servers.append(cls((host, port), handler or Handler))
+        except OSError as e:
+            if host == "::1" and e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+                continue
+            for srv in servers:
+                srv.server_close()
+            raise SystemExit(f"{host} port {port}: {e.strerror}. Refusing to start: whatever holds it "
+                             f"would receive the console's origin. (A copy that stopped a moment ago "
+                             f"frees it within a minute.)") from None
+    return servers
+
+
+def serve(servers):
+    for srv in servers[1:]:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    servers[0].serve_forever()
+
+
 if __name__ == "__main__":
-    note(f"listening on {ORIGIN}")
+    servers = bind_loopback(PORT)
+    note(f"listening on {ORIGIN} (127.0.0.1 and ::1)")
     print(f"Signing console: {ORIGIN}")
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    serve(servers)

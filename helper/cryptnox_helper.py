@@ -9,7 +9,10 @@ Chrome and Safari on macOS only find security keys over USB HID, so a card
 in a CCID reader is invisible to `navigator.credentials`. This helper is the
 missing link. The page calls it on http://localhost:8767, and it talks to
 the card over PC/SC (CryptoTokenKit on macOS, WinSCard on Windows), so no
-driver is needed.
+driver is needed. `localhost` can resolve to 127.0.0.1 or ::1, so the helper
+holds its port on both, without sharing it, and refuses to start if either
+is taken: a program holding the other address would receive the page's
+requests. It answers only requests whose Host is localhost and its port.
 
   * /webauthn/create, /webauthn/get: the same JSON options the page would
     pass to navigator.credentials. The helper runs CTAP2 on the card's FIDO
@@ -26,7 +29,8 @@ driver is needed.
     gives the page a handle that every later message must carry. After that
     the helper signs each RFC 9421 signature base, with the nonce and time
     it issued itself. The session ends when the card leaves the reader, on
-    timeout, on close, or on any message without its handle.
+    timeout, on close, on any message without its handle, and when the
+    computer sleeps or its clock is set.
 
 Trust note: on the card path this helper is the signer. The session key
 lives in this process, not on the card, and the session's clock is this
@@ -42,11 +46,13 @@ onto the card; see README.
 import argparse
 import base64
 import collections
+import errno
 import hashlib
 import hmac
 import json
 import os
 import re
+import socket
 import struct
 import subprocess
 import sys
@@ -65,7 +71,10 @@ HANDLE_LEN = PAGE_SECRET_LEN = 16
 ASSERTION_MAX_AGE_S = 60
 ISSUED_MAX_AGE_S = 5       # issued nonce and created are signed only this long after issuing
 TTL_CAP_S = 8 * 3600
-BASE_MAX = 16 * 1024
+BASE_MAX = 1536            # the stick's limit on a signature base
+MAX_COMPONENTS = 16        # the stick's limit on covered components
+CLOCK_SLIP_S = 2           # wall and monotonic time may part by this much before a session ends
+WATCH_S = 0.5              # how often an open session checks its clocks and time limit
 CARD_WAIT_S = 30
 SF_INT_MAX = 999_999_999_999_999            # the largest RFC 8941 integer
 DRAW_HISTORY = 64          # draws the draw check remembers, across sessions
@@ -317,15 +326,26 @@ class Session:
 
     Python can't promise that no copy of a secret stays in memory; the
     handle's own buffer is overwritten when a session ends, and the key
-    object is dropped."""
+    object is dropped.
 
-    def __init__(self, draws=None):
+    Every interval (the time limit, the sign-in's 60 s, the issued values'
+    5 s, the session clock) runs on the monotonic clock, which a change to
+    the computer's clock does not move but which stops while the computer
+    sleeps. So each session also keeps the wall clock beside it: when the
+    two have moved apart by more than CLOCK_SLIP_S since ACTIVATE (a sleep,
+    or the clock set), the session ends, as the stick's does when USB
+    suspends. Trusting neither clock alone, it fails closed either way.
+    `mono` and `wall` are the two clocks, replaceable for tests."""
+
+    def __init__(self, draws=None, mono=time.monotonic, wall=time.time):
         self.lock = threading.Lock()
-        self.last_assertion = None   # (clientDataHash, at (monotonic), user_present, origin)
+        self.mono, self.wall = mono, wall
+        self.last_assertion = None   # (clientDataHash, at (mono), at (wall), user_present, origin)
         self.card_present = lambda: True
         self.draws = draws or DrawCheck()
         self.recent_r = collections.deque(maxlen=RECENT_R)
         self.handle = bytearray(HANDLE_LEN)
+        self.watch = 0               # the current session's watcher; a new number stops the old one
         self._reset()
 
     def _reset(self):
@@ -333,12 +353,14 @@ class Session:
         self.key = self.sid = self.pub = None
         self.prepared = self.active = False
         self.origin = None
-        self.expires = 0.0           # monotonic
+        self.expires = 0.0           # mono
         self.clock_unix = 0          # the server's time, from ACTIVATE
-        self.clock_at = 0.0          # when ACTIVATE fixed it (monotonic)
+        self.clock_at = 0.0          # when ACTIVATE fixed it (mono)
+        self.wall_at = 0.0           # the same moment on the wall clock
         self.counter = 0
-        self.issued = None           # (nonce, created, issued at) for the next signature
+        self.issued = None           # (nonce, created, issued at (mono)) for the next signature
         self.signed = 0
+        self.watch += 1
 
     def _end(self, why):
         """Every way a session ends comes here. Call with the lock held."""
@@ -351,18 +373,45 @@ class Session:
         with self.lock:
             self._end(why)
 
+    def _clocks_parted(self, mono_at, wall_at):
+        """Whether wall and monotonic time have moved apart since a moment
+        taken on both: the computer slept, or its clock was set."""
+        return abs((self.wall() - wall_at) - (self.mono() - mono_at)) > CLOCK_SLIP_S
+
+    def _tick(self):
+        """End the session if its clocks parted or its time is up. Called
+        with the lock held, on every message, by /status and by the watcher."""
+        if self.active:
+            if self._clocks_parted(self.clock_at, self.wall_at):
+                self._end("the computer slept or its clock changed")
+            elif self.mono() >= self.expires:
+                self._end("expired")
+
+    def _watcher(self, number):
+        # Ends the session soon after its time is up, or after a sleep, even
+        # when no message comes: the key does not stay in memory meanwhile.
+        while True:
+            time.sleep(WATCH_S)
+            with self.lock:
+                if self.watch != number or not self.active:
+                    return
+                self._tick()
+
     def saw_assertion(self, cdh, user_present, origin):
         with self.lock:
-            self.last_assertion = (cdh, time.monotonic(), user_present, origin)
+            self.last_assertion = (cdh, self.mono(), self.wall(), user_present, origin)
 
-    def is_open(self):
-        """Whether a session is open: all /status says about it. Its details
-        go only to the page that holds its handle (INFO)."""
+    def is_open(self, origin=None):
+        """Whether a session is open for `origin`: all /status says about
+        it, and only to the page whose origin opened it. Its details go only
+        to the page that holds its handle (INFO)."""
         with self.lock:
-            return self.active and time.monotonic() < self.expires
+            self._tick()
+            return self.active and origin == self.origin
 
     def call(self, op, body, origin):
         with self.lock:
+            self._tick()
             st, out = self._call(op, body, origin)
             return bytes([st]) + out
 
@@ -373,6 +422,8 @@ class Session:
             return self._activate(body, origin)
         if op not in HANDLE_OPS:
             return INVALID, b""
+        # A session past its time limit has ended already (_tick), so the
+        # answer is the one for no session, as on the stick.
         if not self.active:
             return NO_SESSION, b""
         # Every later message starts with the session's handle, compared in
@@ -383,10 +434,10 @@ class Session:
             self._end("a message without its handle")
             return NO_SESSION, b""
         body = body[HANDLE_LEN:]
-        if time.monotonic() >= self.expires:
-            self._end("expired")
-            return EXPIRED, b""
+        # The right handle from another page origin has leaked out of the page
+        # that opened the session: refused, and the session ends.
         if origin != self.origin:
+            self._end("its handle came from another origin")
             return NOT_AUTHORIZED, b""
         if op == OP_BEGIN:
             # Nothing follows the handle: a page still sending a host time
@@ -400,7 +451,7 @@ class Session:
             self._end("closed by the page")
             return OK, b""
         if op == OP_INFO:
-            left = max(0, int(self.expires - time.monotonic()))
+            left = max(0, int(self.expires - self.mono()))
             return OK, bytes([1]) + struct.pack("<II", left, min(self.signed, 0xFFFFFFFF)) + self.origin.encode()
         return INVALID, b""   # DATA and FINISH: the helper takes the whole base in SIGN
 
@@ -445,9 +496,11 @@ class Session:
             return NO_CARD, b""
         la = self.last_assertion
         # Same rule as the dongle: activation needs the client data this
-        # helper itself had the card sign, with user presence, just now.
-        if (la is None or not hmac.compare_digest(la[0], hashlib.sha256(cdj).digest()) or not la[2]
-                or time.monotonic() - la[1] > ASSERTION_MAX_AGE_S or la[3] != origin):
+        # helper itself had the card sign, with user presence, just now. A
+        # sign-in from before a sleep or a clock change is not "just now".
+        if (la is None or not hmac.compare_digest(la[0], hashlib.sha256(cdj).digest()) or not la[3]
+                or self.mono() - la[1] > ASSERTION_MAX_AGE_S or self._clocks_parted(la[1], la[2])
+                or la[4] != origin):
             return NOT_AUTHORIZED, b""
         try:
             cd = json.loads(cdj)
@@ -473,9 +526,10 @@ class Session:
         stick_half = hashlib.sha256(STICK_HALF_TAG + draw).digest()[:HANDLE_LEN]
         self.handle[:] = make_handle(page_secret, stick_half)
         ttl = max(1, min(ttl, TTL_CAP_S))
-        now = time.monotonic()
+        now = self.mono()
         self.active, self.origin, self.expires = True, origin, now + ttl
-        self.clock_unix, self.clock_at = server_time, now
+        self.clock_unix, self.clock_at, self.wall_at = server_time, now, self.wall()
+        threading.Thread(target=self._watcher, args=(self.watch,), daemon=True).start()
         note(f"session {self.sid.hex()} open for {origin}, {ttl} s, while the card stays on the reader",
              public="session opened")
         return OK, struct.pack("<I", ttl) + stick_half + origin.encode()
@@ -485,7 +539,7 @@ class Session:
         time from ACTIVATE plus whole seconds of this process's monotonic
         clock since then. It never goes backwards, and nothing the page sends
         moves it."""
-        now = time.monotonic()
+        now = self.mono()
         self.counter = max(1, (self.counter + 1) & 0xFFFFFFFF)
         created = min(self.clock_unix + int(now - self.clock_at), SF_INT_MAX)
         self.issued = (self.counter, created, now)
@@ -501,7 +555,7 @@ class Session:
             return TOO_LONG, b""
         # Values issued more than ISSUED_MAX_AGE_S ago are not signed: a page
         # can't hold one back and get a signature whose created is old.
-        if time.monotonic() - issued[2] > ISSUED_MAX_AGE_S:
+        if self.mono() - issued[2] > ISSUED_MAX_AGE_S:
             return STALE, b""
         code = self._check_base(base, issued[0], issued[1])
         if code:
@@ -524,45 +578,134 @@ class Session:
     def _check_base(self, base, nonce, created):
         """0 if `base` is a signature base this session signs for the values
         it issued, else the status that refuses it."""
-        try:
-            text = base.decode()
-        except UnicodeDecodeError:
-            return INVALID
-        lines = text.split("\n")
-        last = lines[-1]
-        if not last.startswith('"@signature-params": '):
-            return INVALID
-        params = last[len('"@signature-params": '):]
-        m = re.fullmatch(r'\(([^)]*)\)((?:;[a-z]+=(?:"[^"]*"|\d+))*)', params)
-        if not m:
-            return INVALID
-        pairs = re.findall(r';([a-z]+)=(?:"([^"]*)"|(\d+))', m.group(2))
-        fields = {k: q or d for k, q, d in pairs}
-        # As the stick does: each name once (verifiers differ on which of two
-        # copies they read), only the names checked here, created an integer
-        # and the rest strings (RFC 9421 section 2.3). A tag is a plain label,
-        # so it can't look like parameter syntax to anyone.
-        if (len(fields) != len(pairs) or not set(fields) <= {"created", "nonce", "keyid", "alg", "tag"}
-                or any((k == "created") != (d != "") for k, _, d in pairs)
-                or ("tag" in fields and not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", fields["tag"]))):
-            return INVALID
-        if (fields.get("nonce") != str(nonce) or fields.get("created") != str(created)
-                or fields.get("keyid") != self.sid.hex() or fields.get("alg") != "ecdsa-p256-sha256"):
-            return MISMATCH
-        # The base is exactly one line per covered component, in the listed
-        # order, then the parameters (RFC 9421 section 2.5): what is signed is
-        # what a verifier rebuilds, and the origin check reads the one
-        # "@target-uri" line there is.
-        covered = m.group(1).split(" ")
-        if (not all(re.fullmatch(r'"[a-z0-9@._-]+"', c) for c in covered) or len(set(covered)) != len(covered)
-                or not {'"@method"', '"@target-uri"'} <= set(covered) or len(lines) != len(covered) + 1
-                or any(not ln.startswith(c + ": ") for c, ln in zip(covered, lines))):
-            return INVALID
-        # Only requests to the origin that opened the session.
-        target = lines[covered.index('"@target-uri"')].split(": ", 1)[1]
-        if not target.startswith(self.origin + "/"):
-            return NOT_AUTHORIZED
-        return 0
+        return check_base(base, nonce, created, self.sid.hex(), self.origin)
+
+
+# The stick's rules for a signature base (session.rs `check_base`), with
+# three that are stricter here: `expires` is refused (freshness comes from
+# `created` alone, and the verifiers refuse it too), a tag is at most 64 of
+# A-Z a-z 0-9 . _ - (the stick also takes : and /), and the target must
+# carry a path after the origin (the stick also takes `origin?query`).
+# Structure is refused with 0x01, values other than the issued ones with
+# 0x05, and a target off the session's origin with 0x03.
+COMPONENT_NAME = re.compile(r"@?[a-z0-9._-]+")
+PARAM_KEY = re.compile(r"[a-z0-9_.*-]*")
+DIGITS = re.compile(r"[0-9]*")
+TAG_VALUE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+PARAMS_PREFIX = '"@signature-params": '
+
+
+def sf_string(s, i):
+    """The RFC 8941 string at s[i] (escapes \\\\ and \\" only, printable
+    ASCII inside): (its raw content, the index past its closing quote), or
+    None."""
+    if s[i:i + 1] != '"':
+        return None
+    j = i + 1
+    while j < len(s):
+        c = s[j]
+        if c == "\\":
+            if s[j + 1:j + 2] not in ("\\", '"'):
+                return None
+            j += 2
+        elif c == '"':
+            return s[i + 1:j], j + 1
+        elif " " <= c <= "~":
+            j += 1
+        else:
+            return None
+    return None
+
+
+def inner_list(s):
+    """The covered components at the start of `s`: `(`, plain strings
+    separated by spaces, `)`. Each a component name, not "@signature-params",
+    listed once, at most MAX_COMPONENTS. Returns (names, index past `)`) or
+    None."""
+    if s[:1] != "(":
+        return None
+    i, names = 1, []
+    while True:
+        while s[i:i + 1] == " ":
+            i += 1
+        if s[i:i + 1] == ")":
+            return names, i + 1
+        got = sf_string(s, i)
+        if got is None:
+            return None
+        name, i = got
+        # Items are separated by spaces: a parameter on an item, or anything
+        # else, is refused.
+        if s[i:i + 1] not in (" ", ")") or len(names) == MAX_COMPONENTS or not COMPONENT_NAME.fullmatch(name) \
+                or name == "@signature-params" or name in names:
+            return None
+        names.append(name)
+
+
+def signature_params(rest):
+    """The parameters after the inner list, read structurally: `;key=value`,
+    each value an RFC 8941 string or integer. Returns {key: value} if the
+    keys are exactly created (an integer), nonce, keyid, alg and an optional
+    tag (strings), each once, else None."""
+    fields, i = {}, 0
+    while i < len(rest):
+        if rest[i] != ";":
+            return None
+        key = PARAM_KEY.match(rest, i + 1).group(0)
+        i += 1 + len(key)
+        if not key or rest[i:i + 1] != "=" or key in fields:
+            return None
+        i += 1
+        got = sf_string(rest, i)
+        if got is not None:
+            value, i = got
+            is_int = False
+        else:
+            value = DIGITS.match(rest, i).group(0)
+            if not value or len(value) > 15:     # RFC 8941 integers have 1 to 15 digits
+                return None
+            i += len(value)
+            is_int = True
+        if key not in ("created", "nonce", "keyid", "alg", "tag") or is_int != (key == "created") \
+                or (key == "tag" and not TAG_VALUE.fullmatch(value)):
+            return None
+        fields[key] = value
+    return fields if {"created", "nonce", "keyid", "alg"} <= set(fields) else None
+
+
+def check_base(base, nonce, created, keyid, origin):
+    """0 if `base` is a signature base to sign for the issued `nonce` and
+    `created` in session `keyid` on `origin`, else the status refusing it."""
+    # Nothing but printable ASCII and the line breaks between lines: no CR,
+    # TAB, NUL or text that reads differently to different parsers.
+    if any(b != 0x0A and not 0x20 <= b <= 0x7E for b in base):
+        return INVALID
+    lines = base.decode("ascii").split("\n")
+    if not lines[-1].startswith(PARAMS_PREFIX):
+        return INVALID
+    params = lines[-1][len(PARAMS_PREFIX):]
+    got = inner_list(params)
+    if got is None:
+        return INVALID
+    covered, end = got
+    fields = signature_params(params[end:])
+    if fields is None:
+        return INVALID
+    if (fields["nonce"] != str(nonce) or fields["created"] != str(created)
+            or fields["keyid"] != keyid or fields["alg"] != "ecdsa-p256-sha256"):
+        return MISMATCH
+    # Exactly one line per covered component, in the listed order, then the
+    # parameters (RFC 9421 section 2.5): what is signed is what a verifier
+    # rebuilds, and the origin check reads the one "@target-uri" line there is.
+    if (not {"@method", "@target-uri"} <= set(covered) or len(lines) != len(covered) + 1
+            or any(not ln.startswith(f'"{c}": ') for c, ln in zip(covered, lines))):
+        return INVALID
+    # Only requests to the origin that opened the session, never with a
+    # fragment (a request's target has none).
+    target = lines[covered.index("@target-uri")][len('"@target-uri": '):]
+    if "#" in target or not target.startswith(origin + "/"):
+        return NOT_AUTHORIZED
+    return 0
 
 
 # --------------------------------------------------------------------- HTTP
@@ -577,6 +720,15 @@ def make_handler(auth, session, reader, allowed):
             o = self.headers.get("Origin")
             return o if o in allowed else None
 
+        def host_ok(self):
+            """The request must name the helper as localhost and its port: a
+            page reaching it under another name (a DNS name rebound to this
+            computer, an IP literal) is not talking to it on purpose."""
+            if self.headers.get("Host") == f"localhost:{self.server.server_address[1]}":
+                return True
+            self.send(421, {"error": "the helper answers only to localhost and its port"})
+            return False
+
         def send(self, code, obj):
             data = json.dumps(obj).encode()
             self.send_response(code)
@@ -590,6 +742,8 @@ def make_handler(auth, session, reader, allowed):
             self.wfile.write(data)
 
         def do_OPTIONS(self):
+            if not self.host_ok():
+                return
             self.send_response(204 if self.origin() else 403)
             if self.origin():
                 self.send_header("Access-Control-Allow-Origin", self.origin())
@@ -601,8 +755,17 @@ def make_handler(auth, session, reader, allowed):
             self.end_headers()
 
         def do_GET(self):
+            if not self.host_ok():
+                return
             if self.path != "/status":
                 return self.send(404, {"error": "not found"})
+            origin = self.origin()
+            # The reader, the card, its FIDO details and the recent events
+            # (which say when sessions open and end) go only to the pages
+            # allowed to use the card; any other caller learns only that the
+            # helper runs.
+            if not origin:
+                return self.send(200, {"running": True})
             info, err = None, None
             try:
                 info = auth.info()
@@ -614,14 +777,16 @@ def make_handler(auth, session, reader, allowed):
             out = {"reader": (reader.name if card else ", ".join(reader.readers)) or None,
                    "readers": reader.readers, "card": card,
                    "atr": reader.atr.hex() if reader.atr else None,
-                   "fido": info, "fido_error": err, "events": recent}
-            # Only whether a session is open, and only for the pages allowed
-            # to use the card. Its details go to the page holding its handle.
-            if self.origin():
-                out["session"] = session.is_open()
+                   "fido": info, "fido_error": err, "events": recent,
+                   # Only whether a session is open, and only to the page
+                   # origin that opened it. Its details go to the page
+                   # holding its handle.
+                   "session": session.is_open(origin)}
             self.send(200, out)
 
         def do_POST(self):
+            if not self.host_ok():
+                return
             origin = self.origin()
             if not origin:
                 return self.send(403, {"error": f"origin {self.headers.get('Origin')!r} not allowed "
@@ -637,11 +802,12 @@ def make_handler(auth, session, reader, allowed):
                     opts = req["publicKey"]
                     if self.path.endswith("create"):
                         out = auth.register(opts, origin, req.get("pin"))
-                        note(f"credential created for {origin}")
+                        note(f"credential created for {origin}", public="credential created")
                     else:
                         out, cdh, up = auth.sign_in(opts, origin, req.get("pin"))
                         session.saw_assertion(cdh, up, origin)
-                        note(f"assertion for {origin} (user present: {up})")
+                        note(f"assertion for {origin} (user present: {up})",
+                             public=f"assertion (user present: {up})")
                     return self.send(200, out)
                 return self.send(404, {"error": "not found"})
             except NeedPin:
@@ -653,6 +819,49 @@ def make_handler(auth, session, reader, allowed):
                 return self.send(400, {"error": f"{type(e).__name__}: {e}"})
 
     return Handler
+
+
+class _Loopback4(ThreadingHTTPServer):
+    # Never share the port: with address or port reuse, another program
+    # could hold it beside the helper.
+    allow_reuse_address = False
+    allow_reuse_port = False
+
+
+class _Loopback6(_Loopback4):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
+
+
+def bind_loopback(port, handler, what="the helper"):
+    """Bind `port` on 127.0.0.1 and ::1, the two addresses `localhost` can
+    resolve to. Refuses (SystemExit) if either is taken, closing what it
+    bound: whatever holds it would receive the page's requests. A computer
+    with no IPv6 loopback is served on 127.0.0.1 alone, since nothing can
+    hold ::1 there either."""
+    servers = []
+    for cls, host in ((_Loopback4, "127.0.0.1"), (_Loopback6, "::1")):
+        try:
+            servers.append(cls((host, port), handler))
+        except OSError as e:
+            if host == "::1" and e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+                note("no IPv6 loopback on this computer: serving 127.0.0.1 alone")
+                continue
+            for srv in servers:
+                srv.server_close()
+            raise SystemExit(f"{host} port {port}: {e.strerror}. Refusing to start: whatever holds it "
+                             f"would receive the requests meant for {what}. (A copy that stopped a "
+                             f"moment ago frees it within a minute.)") from None
+    return servers
+
+
+def serve(servers):
+    for srv in servers[1:]:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    servers[0].serve_forever()
 
 
 def main():
@@ -669,8 +878,9 @@ def main():
     reader = Reader(a.reader, on_removed=lambda: session.close("card removed from the reader"))
     session.card_present = reader.present.is_set
     auth = CardAuthenticator(reader, a.say)
-    note(f"Cryptnox helper on http://localhost:{a.port}, for {', '.join(sorted(allowed))}")
-    ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(auth, session, reader, allowed)).serve_forever()
+    servers = bind_loopback(a.port, make_handler(auth, session, reader, allowed))
+    note(f"Cryptnox helper on http://localhost:{a.port} (127.0.0.1 and ::1), for {', '.join(sorted(allowed))}")
+    serve(servers)
 
 
 if __name__ == "__main__":

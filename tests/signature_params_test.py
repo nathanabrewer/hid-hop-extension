@@ -57,8 +57,15 @@ def refused(text, components=console.COMPONENTS):
     return None
 
 
-def sign(key, base):
+P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+
+
+def sign(key, base, high_s=False):
+    """base64 of r || s, with S in the low form the signers send, or the high one."""
     r, s = decode_dss_signature(key.sign(base.encode(), ec.ECDSA(hashes.SHA256())))
+    s = min(s, P256_N - s)
+    if high_s:
+        s = P256_N - s
     return base64.b64encode(r.to_bytes(32, "big") + s.to_bytes(32, "big")).decode()
 
 
@@ -78,7 +85,7 @@ check("escaped quotes stay inside the string",
       parse_signature_input("sig1=" + INNER + ISSUED + r';tag="a\";nonce=\"9"')[3]["nonce"] == str(NONCE))
 for name, bad in [
     ("a parameter given twice", INNER + ISSUED + f";created={NOW + 99}"),
-    ("nonce given twice", INNER + f';nonce="999"' + ISSUED),
+    ("nonce given twice", INNER + ';nonce="999"' + ISSUED),
     ("an unknown parameter", INNER + ISSUED + ';foo="x"'),
     ("created as a string", INNER + f';created="{NOW}";nonce="{NONCE}";keyid="{KEYID}";alg="ecdsa-p256-sha256"'),
     ("nonce as an integer", INNER + f';created={NOW};nonce={NONCE};keyid="{KEYID}";alg="ecdsa-p256-sha256"'),
@@ -120,14 +127,14 @@ def console_session(public_key):
             "clock_token": None, "clock_at": now, "last_used": now, "last_nonce": 0, "signed": 0}
 
 
-def console_try(params, extra=(), sig_label="sig1", input_label="sig1"):
+def console_try(params, extra=(), sig_label="sig1", input_label="sig1", high_s=False):
     body = b'{"to":"savings","amount":5}'
     digest = console.content_digest(body)
     comp = {"@method": "POST", "@target-uri": console.ORIGIN + FakeRequest.path,
             "content-digest": digest, "content-type": "application/json"}
     base = "\n".join(f'"{c}": {comp[c]}' for c in console.COMPONENTS) + f'\n"@signature-params": {params}'
     console.sessions[KEYID] = console_session(key.public_key())
-    headers = [("Signature-Input", f"{input_label}={params}"), ("Signature", f"{sig_label}=:{sign(key, base)}:"),
+    headers = [("Signature-Input", f"{input_label}={params}"), ("Signature", f"{sig_label}=:{sign(key, base, high_s)}:"),
                ("Content-Digest", digest), ("Content-Type", "application/json"), *extra]
     ok, checks, _ = console.verify(FakeRequest(headers), body)
     return ok, checks, console.sessions[KEYID]["last_nonce"]
@@ -144,6 +151,12 @@ ok, checks, _ = console_try(INNER + ISSUED, sig_label="sig2")
 check("console: a Signature under another label is refused", not ok, checks)
 ok, checks, last = console_try(INNER + ISSUED)
 check("console: an ordinary signed request still verifies", ok and last == NONCE, checks)
+ok, checks, _ = console_try(INNER + ISSUED, high_s=True)
+check("console: the high-S form of a valid signature is refused", not ok
+      and any(c["check"].startswith("signature verifies") and not c["ok"] for c in checks), checks)
+for bad_created in ("0", "-5"):
+    ok, checks, _ = console_try(INNER + f';created={bad_created};nonce="{NONCE}";keyid="{KEYID}";alg="ecdsa-p256-sha256"')
+    check(f"console: created={bad_created} is refused", not ok, checks)
 
 
 # Two copies of one request checked at the same moment. The key below takes
@@ -221,6 +234,51 @@ check("helper: refuses a component listed twice",
                  [L[0], L[0], L[2], L[3]]) == helper.INVALID)
 check("helper: refuses created as a string",
       helper_try(INNER + f';created="{NOW}";nonce="{NONCE}";keyid="{KEYID}";alg="ecdsa-p256-sha256"') == helper.INVALID)
+
+# The stick's rules (session.rs check_base), and the helper's three stricter ones.
+check("helper: refuses \"@signature-params\" as a covered component",
+      helper_try('("@method" "@target-uri" "@signature-params")' + ISSUED,
+                 [L[0], L[1], '"@signature-params": ("@method");created=1']) == helper.INVALID)
+for what, char in (("a CR", "\r"), ("a TAB", "\t"), ("a NUL", "\x00"), ("a right-to-left override", "\u202e"),
+                   ("a non-ASCII letter", "\u00e9")):
+    check(f"helper: refuses {what} in a component value",
+          helper_try(INNER + ISSUED, [L[0], L[1], L[2], '"content-type": application/json' + char]) == helper.INVALID)
+check("helper: refuses a # in the target",
+      helper_try(INNER + ISSUED, [L[0], L[1] + "#x", L[2], L[3]]) == helper.NOT_AUTHORIZED)
+check("helper: refuses a target with no path before its query (stricter than the stick)",
+      helper_try(INNER + ISSUED, [L[0], f'"@target-uri": {sess.origin}?x', L[2], L[3]]) == helper.NOT_AUTHORIZED)
+check("helper: refuses a target on a longer port (prefix of the origin)",
+      helper_try(INNER + ISSUED, [L[0], f'"@target-uri": {sess.origin}0/api', L[2], L[3]]) == helper.NOT_AUTHORIZED)
+check("helper: refuses a target with user info",
+      helper_try(INNER + ISSUED, [L[0], f'"@target-uri": {sess.origin}@evil.example/', L[2], L[3]]) == helper.NOT_AUTHORIZED)
+names16 = ["@method", "@target-uri"] + [f"x-h{k}" for k in range(14)]
+lines16 = [L[0], L[1]] + [f'"x-h{k}": {k}' for k in range(14)]
+check("helper: signs a base with 16 covered components (the stick's limit)",
+      helper_try("(" + " ".join(f'"{n}"' for n in names16) + ")" + ISSUED, lines16) == helper.OK)
+check("helper: refuses 17 covered components",
+      helper_try("(" + " ".join(f'"{n}"' for n in names16 + ["x-h99"]) + ")" + ISSUED,
+                 lines16 + ['"x-h99": 99']) == helper.INVALID)
+check("helper: refuses a component name with @ in the middle",
+      helper_try('("@method" "@target-uri" "a@b")' + ISSUED, [L[0], L[1], '"a@b": 1']) == helper.INVALID)
+check("helper: refuses an upper-case component name",
+      helper_try('("@method" "@target-uri" "Content-Type")' + ISSUED, [L[0], L[1], '"Content-Type": x']) == helper.INVALID)
+pad = 1536 - len("\n".join([L[0], L[1], L[2], '"content-type": ', f'"@signature-params": {INNER + ISSUED}']).encode())
+check("helper: signs a base of 1536 bytes (the stick's limit)",
+      helper_try(INNER + ISSUED, [L[0], L[1], L[2], '"content-type": ' + "x" * pad]) == helper.OK)
+check("helper: refuses a base of 1537 bytes (0x06)",
+      helper_try(INNER + ISSUED, [L[0], L[1], L[2], '"content-type": ' + "x" * (pad + 1)]) == helper.TOO_LONG)
+check("helper: refuses an expires parameter (stricter than the stick: freshness comes from created)",
+      helper_try(INNER + ISSUED + f";expires={NOW + 60}") == helper.INVALID)
+check("helper: refuses a tag with : or / (stricter than the stick)",
+      helper_try(INNER + ISSUED + ';tag="a:b/c"') == helper.INVALID)
+check("helper: refuses a tag over 64 characters", helper_try(INNER + ISSUED + ';tag="' + "t" * 65 + '"') == helper.INVALID)
+check("helper: refuses an escaped quote in a tag", helper_try(INNER + ISSUED + r';tag="a\"b"') == helper.INVALID)
+check("helper: refuses created with 16 digits",
+      helper_try(INNER + f';created=1{NOW:015d};nonce="{NONCE}";keyid="{KEYID}";alg="ecdsa-p256-sha256"') == helper.INVALID)
+check("helper: refuses a parameter on a covered component",
+      helper_try('("@method";req "@target-uri" "content-digest" "content-type")' + ISSUED) == helper.INVALID)
+check("helper: refuses a nonce with leading zeros (0x05)",
+      helper_try(INNER + f';created={NOW};nonce="00{NONCE}";keyid="{KEYID}";alg="ecdsa-p256-sha256"') == helper.MISMATCH)
 
 print(f"failures: {failures}")
 sys.exit(1 if failures else 0)

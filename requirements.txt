@@ -1,6 +1,6 @@
 # Same toolchain as the HID-HOP dongle experiments, plus PC/SC.
 fido2==2.0.0        # CTAP2 client/server; fido2.pcsc talks CTAP over PC/SC (needs pyscard)
 cryptography        # ECDSA verification in the API service
-pyserial            # only for the reference dongle demo
+pyserial            # helper/dongle_link.py: the dongle over USB serial
 pyscard             # PC/SC (macOS CryptoTokenKit / Windows WinSCard) from Python
 pillow              # screenshots for docs

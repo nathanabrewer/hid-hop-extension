@@ -150,7 +150,7 @@ type it. It never holds a password and never fills a page.
 | `tests/` | the tests below |
 | `applets/pq-desk/` | desk prototype measuring post-quantum building blocks as Java Card applet code: Keccak, ML-KEM-512 decapsulation (test keys only, not loaded onto cards); its own README |
 | `docs/` | what the Cryptnox card can do, FIDO2 on a blank Java Card, the virtual-HID research, how password managers hook WebAuthn, and the [research](docs/card-research.md) the project started from |
-| `reference/` | the dongle's continuous-signing design and demo; `signature_input.py`, the strict Signature-Input reader both reference verifiers use |
+| `reference/` | the signing-session protocol v2 on the card path; `signature_input.py`, the strict Signature-Input reader the signing console's server uses (the dongle's own design and demo are in `hid-hop-firmware`) |
 
 ## Development
 
@@ -159,8 +159,9 @@ cd helper-swift && swift test                 # the WebAuthn client, PIN protoco
 swift run hidhop-host --status                # which reader and card this Mac sees
 
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python tests/test_flow.py           # the localhost helper's session rules, software card (ports 8767/8768)
-.venv/bin/python tests/signature_params_test.py   # signature parameters read as the signer read them
+.venv/bin/python tests/test_flow.py           # the localhost helper's session rules (protocol v2), software card (free ports)
+.venv/bin/python tests/signature_params_test.py   # signature parameters and base rules, as the signers read them
+(cd tests && ../.venv/bin/python loopback_binding_test.py)   # helper and console hold 127.0.0.1 and ::1, answer only to localhost
 .venv/bin/python tests/dongle_link_test.py    # the relay accepts one line shape and nothing else
 node tests/hopctx_test.js                     # the relay message format against an independent vector
 ```
@@ -175,6 +176,8 @@ python3 -m venv /tmp/hidhop-pw && /tmp/hidhop-pw/bin/pip install playwright pyse
 /tmp/hidhop-pw/bin/python tests/ext_site.py &          # a plain WebAuthn site on http://localhost:18770
 /tmp/hidhop-pw/bin/python tests/ext_browser_test.py "$PWD"     # register, sign in, password managers
 /tmp/hidhop-pw/bin/python tests/card_rules_browser_test.py "$PWD"   # the rules applied before the card is used
+.venv/bin/python tests/fake_stack.py &                 # the signing console and its helper, software card (18766/18767)
+/tmp/hidhop-pw/bin/python tests/console_browser_mode_test.py  # the console page in both modes, protocol v2
 ```
 
 A program the browser starts can't read `~/Documents`, `~/Desktop` or
@@ -210,11 +213,14 @@ in this repository.
 `helper/cryptnox_helper.py` is a localhost helper for the signing console
 (`tools/signing-console/`). After one FIDO2 sign-in with the card, every
 request to an API is signed (RFC 9421, `ecdsa-p256-sha256`) with a session key
-whose public half the card's sign-in vouched for. Lifting the card off the
-reader ends the session. The session key lives in the helper process, not on
-the card: per-request signatures are as safe as that process. On 2026-11-09 a
-real card opened a session in Chrome and 362 requests were signed and accepted
-in it. Design: `reference/continuous-signing-design.md`.
+whose public half the card's sign-in vouched for, and a time counted from the
+server's clock. Lifting the card off the reader ends the session. The session
+key lives in the helper process, not on the card: per-request signatures are
+as safe as that process. With the first version of the protocol, on 2026-11-09,
+a real card opened a session in Chrome and 362 requests were signed and
+accepted in it; the current version (v2: a session handle, the server's time,
+a clock check) is checked against a software card only so far. Design:
+`reference/continuous-signing-design.md`.
 
 ```sh
 CONSOLE_PORT=8768 .venv/bin/python tools/signing-console/server.py

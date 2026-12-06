@@ -149,9 +149,10 @@ def parse_signature(value, label):
 
 
 def session_fields(value, components):
-    """The checks both reference verifiers share: one signature over exactly
-    `components`, with created, nonce, keyid and alg each present once.
-    Returns (label, params_text, keyid, nonce, created)."""
+    """The checks a session verifier makes on Signature-Input: one signature
+    over exactly `components`, with created, nonce, keyid and alg each
+    present once. Returns (label, params_text, keyid, nonce, created, tag);
+    tag is None when the signature has none."""
     label, params_text, covered, p = parse_signature_input(value)
     if tuple(covered) != tuple(components):
         raise SignatureInputError("the covered components are not the ones this server requires")
@@ -164,4 +165,4 @@ def session_fields(value, components):
         raise SignatureInputError("expires is not accepted: freshness comes from created")
     if not re.fullmatch(r"0|[1-9][0-9]{0,9}", p["nonce"]):
         raise SignatureInputError("nonce must be a decimal number without leading zeros")
-    return label, params_text, p["keyid"], int(p["nonce"]), p["created"]
+    return label, params_text, p["keyid"], int(p["nonce"]), p["created"], p.get("tag")

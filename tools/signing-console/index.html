@@ -4,6 +4,7 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
+<meta name="helper-port" content="8767">
 <title>Cryptnox signing console</title>
 <style>
   .viz-root, :root {
@@ -52,7 +53,7 @@
 <body>
 <main class="viz-root">
   <h1>Cryptnox signing console</h1>
-  <p class="sub">A web app whose every API call is signed while the Cryptnox card is on the reader. One FIDO2 sign-in with the card opens the session; after that the local helper signs each request with its own nonce and clock (RFC 9421), and the API service checks it. Lifting the card off the reader ends the session.</p>
+  <p class="sub">A web app whose every API call is signed while the Cryptnox card is on the reader. One FIDO2 sign-in with the card opens the session; after that the local helper signs each request with its own nonce, and a time it counts from the server's clock (RFC 9421), and the API service checks it. Lifting the card off the reader ends the session.</p>
 
   <div class="grid">
     <div>
@@ -148,7 +149,19 @@ const b64urlBytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g,
 const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const ms = x => x < 10 ? x.toFixed(1) : Math.round(x).toString();
 const sleep = t => new Promise(r => setTimeout(r, t));
-const ERR = {1:'invalid', 2:'no session', 3:'not authorized', 4:'expired', 5:'parameters mismatch', 6:'too long', 7:'clock', 8:'random', 9:'no card on the reader'};
+const ERR = {1:'invalid', 2:'no session', 3:'not authorized', 4:'expired', 5:'parameters mismatch', 6:'too long', 7:'clock', 8:'random', 9:'no card on the reader', 10:'issued values too old'};
+const NO_SESSION = 2;          // no session, or not this page's: sign in again
+const EXPIRED = 4;             // past its time limit: the signer has ended it
+const STALE = 10;              // issued values are signed only within 5 s of issuing them
+const ISSUED_MAX_AGE_MS = 5000;
+const CLOCK_SLIP_MS = 2000;    // the page's two clocks may part by this much before its session ends
+const MAX_BASE = 1536, MAX_COMPONENTS = 16;   // the stick's limits on a signature base
+const P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551n;
+const SF_INT_MAX = 999999999999999;
+const HANDLE_LEN = 16;
+const SESSION_TAG = new TextEncoder().encode('hidhop-session-v2');
+const HANDLE_TAG = new TextEncoder().encode('hidhop-session-v2-handle');
+const STICK_HALF_TAG = new TextEncoder().encode('hidhop-session-v2-stick');
 // Categorical slots 1-4 in fixed order (validated, dark): digest, begin, sign, server.
 const STAGES = [['digest','--s1'], ['begin','--s2'], ['sign','--s3'], ['server','--s4']];
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -156,7 +169,13 @@ const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).
 // ---------- Cryptnox helper over localhost HTTP
 // Same session messages the dongle takes over serial (op byte + body, reply
 // status byte + body), so everything below is transport-agnostic.
-const HELPER = new URLSearchParams(location.search).get('helper') || 'http://localhost:8767';
+// The page gives the helper the session's secret and the card's PIN, so its
+// address is not taken from the link: the console server writes the helper's
+// port into the page from its own settings (CONSOLE_HELPER_PORT, 8767 by
+// default), and the host is always localhost.
+const HELPER_PORT = +document.querySelector('meta[name="helper-port"]').content;
+const HELPER = 'http://localhost:' + (Number.isInteger(HELPER_PORT) && HELPER_PORT > 0 && HELPER_PORT < 65536 ? HELPER_PORT : 8767);
+const HELPER_ASKED = new URLSearchParams(location.search).get('helper');
 class CardHelper {
   async post(path, obj) {
     const res = await fetch(HELPER + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
@@ -185,49 +204,176 @@ class CardHelper {
 // Speaks the same session messages as the helper, so the rest of the page is
 // unchanged. Sign-in uses navigator.credentials (on iPhone Safari: the NFC tap
 // sheet). The session key is a non-extractable WebCrypto key: page code can
-// sign with it but can't read it out. Its rules (issued nonce/created, origin)
-// are checked here in the page, so they guard against bugs, not against
-// hostile script on this page, which could call sign() itself.
+// sign with it but can't read it out. It takes the same messages, handle and
+// signature-base rules as the helper (protocol v2; checkBase below), checked
+// here in the page, so they guard against bugs, not against hostile script on
+// this page, which could call sign() itself. Its clock is performance.now();
+// like the helper, it ends the session when that and Date.now() part by more
+// than 2 s (the computer slept, or its clock was set).
 const b64u = b => b64(b).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const le = (n, bytes) => { const b = new Uint8Array(bytes); const dv = new DataView(b.buffer); bytes === 4 ? dv.setUint32(0, n, true) : dv.setBigUint64(0, BigInt(n), true); return b; };
 const cat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let i = 0; for (const p of parts) { out.set(p, i); i += p.length; } return out; };
+const sha256 = async b => new Uint8Array(await crypto.subtle.digest('SHA-256', b));
+// The session handle: SHA-256(HANDLE_TAG || page secret || signer's half), first 16 bytes.
+const makeHandle = async (secret, half) => (await sha256(cat(HANDLE_TAG, secret, half))).slice(0, HANDLE_LEN);
+const sameBytes = (a, b) => { if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; };
+// The helper's rules for a signature base (check_base in
+// helper/cryptnox_helper.py: the stick's, with three stricter ones). An
+// RFC 8941 string at s[i]: [raw content, index past its quote], or null.
+function sfString(s, i) {
+  if (s[i] !== '"') return null;
+  for (let j = i + 1; j < s.length;) {
+    const c = s[j];
+    if (c === '\\') { if (s[j + 1] !== '\\' && s[j + 1] !== '"') return null; j += 2; }
+    else if (c === '"') return [s.slice(i + 1, j), j + 1];
+    else if (c >= ' ' && c <= '~') j++;
+    else return null;
+  }
+  return null;
+}
+// The covered components: [names, index past ")"], or null.
+function innerList(s) {
+  if (s[0] !== '(') return null;
+  let i = 1; const names = [];
+  for (;;) {
+    while (s[i] === ' ') i++;
+    if (s[i] === ')') return [names, i + 1];
+    const got = sfString(s, i);
+    if (!got) return null;
+    const name = got[0]; i = got[1];
+    if ((s[i] !== ' ' && s[i] !== ')') || names.length === MAX_COMPONENTS || !/^@?[a-z0-9._-]+$/.test(name)
+        || name === '@signature-params' || names.includes(name)) return null;
+    names.push(name);
+  }
+}
+// The parameters: exactly created (an integer), nonce, keyid, alg and an
+// optional tag (strings), each once; else null.
+function signatureParams(rest) {
+  const f = Object.create(null); let i = 0;
+  while (i < rest.length) {
+    if (rest[i] !== ';') return null;
+    const key = /^[a-z0-9_.*-]*/.exec(rest.slice(i + 1))[0];
+    i += 1 + key.length;
+    if (!key || rest[i] !== '=' || key in f) return null;
+    i++;
+    let value, isInt;
+    const got = sfString(rest, i);
+    if (got) { [value, i] = got; isInt = false; }
+    else {
+      value = /^[0-9]*/.exec(rest.slice(i))[0];
+      if (!value || value.length > 15) return null;
+      i += value.length; isInt = true;
+    }
+    if (!['created', 'nonce', 'keyid', 'alg', 'tag'].includes(key) || isInt !== (key === 'created')
+        || (key === 'tag' && !/^[A-Za-z0-9._-]{1,64}$/.test(value))) return null;
+    f[key] = value;
+  }
+  return ['created', 'nonce', 'keyid', 'alg'].every(k => k in f) ? f : null;
+}
+// 0 if the base (bytes) is one to sign for the issued values, else the status refusing it.
+function checkBase(bytes, nonce, created, keyid, origin) {
+  if (bytes.some(b => b !== 0x0a && (b < 0x20 || b > 0x7e))) return 1;
+  const lines = String.fromCharCode(...bytes).split('\n'), P = '"@signature-params": ', last = lines[lines.length - 1];
+  if (!last.startsWith(P)) return 1;
+  const params = last.slice(P.length), got = innerList(params);
+  if (!got) return 1;
+  const [covered, end] = got, f = signatureParams(params.slice(end));
+  if (!f) return 1;
+  if (f.nonce !== String(nonce) || f.created !== String(created) || f.keyid !== keyid || f.alg !== 'ecdsa-p256-sha256') return 5;
+  if (!covered.includes('@method') || !covered.includes('@target-uri') || lines.length !== covered.length + 1
+      || covered.some((c, k) => !lines[k].startsWith(`"${c}": `))) return 1;
+  const target = lines[covered.indexOf('@target-uri')].slice('"@target-uri": '.length);
+  if (target.includes('#') || !target.startsWith(origin + '/')) return 3;
+  return 0;
+}
 class BrowserSigner {
-  constructor() { this.reset(); }
-  reset() { this.key = null; this.sid = null; this.active = false; this.counter = 0; this.issued = null; this.lastCreated = 0; this.expires = 0; }
+  constructor() {
+    this.handle = new Uint8Array(HANDLE_LEN);
+    this.now = () => performance.now(); this.wall = () => Date.now();   // replaceable for tests
+    this.reset();
+  }
+  // Every way a session ends comes here; the handle's buffer is overwritten.
+  reset() {
+    this.handle.fill(0);
+    this.key = null; this.sid = null; this.pub = null; this.prepared = false; this.active = false;
+    this.counter = 0; this.issued = null; this.expires = 0; this.clockUnix = 0; this.clockAt = 0; this.wallAt = 0; this.signed = 0;
+  }
+  // Ends the session if its clocks parted (a sleep, the clock set) or its time is up.
+  tick() {
+    if (this.active && (Math.abs((this.wall() - this.wallAt) - (this.now() - this.clockAt)) > CLOCK_SLIP_MS
+                        || this.now() >= this.expires)) this.reset();
+  }
+  // The next nonce, and the session clock's time now: the server's time from
+  // ACTIVATE plus whole seconds of this page's monotonic clock since then.
   issue() {
-    this.counter++; this.lastCreated = Math.max(Math.floor(Date.now() / 1000), this.lastCreated);
-    this.issued = { nonce: this.counter, created: this.lastCreated };
-    return cat(le(this.counter, 4), le(this.lastCreated, 8));
+    const now = this.now();
+    this.counter = Math.max(1, (this.counter + 1) >>> 0);
+    const created = Math.min(this.clockUnix + Math.floor((now - this.clockAt) / 1000), SF_INT_MAX);
+    this.issued = { nonce: this.counter, created, at: now };
+    return cat(le(this.counter, 4), le(created, 8));
   }
   async call(op, body = new Uint8Array()) {
     const none = new Uint8Array();
-    if (op === 0x07) return [0, new Uint8Array([this.active ? 1 : 0])];
-    if (op === 0x06) { this.reset(); return [0, none]; }
-    if (op === 0x01) {
+    this.tick();
+    if (op === 0x01) {                                           // PREPARE: replaces any session
       this.reset();
       const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
       this.key = kp.privateKey;
-      const raw = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
-      this.sid = crypto.getRandomValues(new Uint8Array(8));
-      return [0, cat(this.sid, raw.slice(1))];
+      this.pub = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey)).slice(1);
+      this.sid = (await sha256(this.pub)).slice(0, 8);           // derived from the key, as the server derives it
+      this.prepared = true;
+      return [0, cat(this.sid, this.pub)];
     }
-    if (op === 0x02) {
-      if (!this.key) return [2, none];
-      const ttl = new DataView(body.buffer, body.byteOffset).getUint32(1 + body[0], true);
-      this.active = true; this.expires = Date.now() + ttl * 1000;
-      return [0, cat(le(ttl, 4), new TextEncoder().encode(location.origin))];
+    if (op === 0x02) {                                           // ACTIVATE
+      if (!this.prepared || this.active) return [2, none];
+      const n = body[0];
+      if (!(n >= 16 && n <= 64) || body.length < 1 + n + 12 + HANDLE_LEN) return [1, none];
+      const dv = new DataView(body.buffer, body.byteOffset, body.length);
+      const ttl = dv.getUint32(1 + n, true), serverTime = dv.getBigUint64(5 + n, true);
+      const secret = body.slice(13 + n, 13 + n + HANDLE_LEN), cdj = body.slice(13 + n + HANDLE_LEN);
+      if (secret.every(b => b === secret[0])) return [1, none];
+      if (serverTime < 1n || serverTime > BigInt(SF_INT_MAX)) return [7, none];
+      // The sign-in must commit to this key, the ttl and the server's time.
+      let cd;
+      try { cd = JSON.parse(new TextDecoder().decode(cdj)); } catch { return [1, none]; }
+      if (cd === null || typeof cd !== 'object') return [1, none];
+      const be = new Uint8Array(12); new DataView(be.buffer).setUint32(0, ttl); new DataView(be.buffer).setBigUint64(4, serverTime);
+      const want = await sha256(cat(SESSION_TAG, body.slice(1, 1 + n), this.pub, be));
+      if (cd.type !== 'webauthn.get' || cd.origin !== location.origin || typeof cd.challenge !== 'string'
+          || !sameBytes(b64urlBytes(cd.challenge), want) || cd.crossOrigin === true || 'topOrigin' in cd) return [3, none];
+      const half = (await sha256(cat(STICK_HALF_TAG, crypto.getRandomValues(new Uint8Array(32))))).slice(0, HANDLE_LEN);
+      this.handle.set(await makeHandle(secret, half));
+      const t = Math.min(Math.max(ttl, 1), 8 * 3600);
+      this.active = true; this.clockAt = this.now(); this.wallAt = this.wall(); this.expires = this.clockAt + t * 1000;
+      this.clockUnix = Number(serverTime);
+      return [0, cat(le(t, 4), half, new TextEncoder().encode(location.origin))];
     }
-    if (!this.active) return [2, none];
-    if (Date.now() > this.expires) { this.reset(); return [4, none]; }
-    if (op === 0x03) return [0, cat(this.issue(), this.sid)];
-    if (op === 0x08) {
-      const text = new TextDecoder().decode(body), params = text.split('\n').pop();
-      const f = Object.fromEntries([...params.matchAll(/;([a-z]+)=(?:"([^"]*)"|(\d+))/g)].map(m => [m[1], m[2] ?? m[3]]));
-      if (!this.issued || f.nonce !== String(this.issued.nonce) || f.created !== String(this.issued.created) || f.keyid !== hex(this.sid)) return [5, none];
-      const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, this.key, body));
+    if (op < 0x03 || op > 0x08) return [1, none];
+    if (!this.active) return [2, none];                          // none, or ended by tick(): past its time, or a sleep
+    // Every later message starts with the handle; without it the session ends.
+    if (body.length < HANDLE_LEN || !sameBytes(body.slice(0, HANDLE_LEN), this.handle)) { this.reset(); return [2, none]; }
+    body = body.slice(HANDLE_LEN);
+    if (op === 0x03) return body.length ? [1, none] : [0, cat(this.issue(), this.sid)];   // BEGIN
+    if (op === 0x06) { this.reset(); return [0, none]; }         // CLOSE
+    if (op === 0x07) {                                           // INFO
+      const left = Math.max(0, Math.floor((this.expires - this.now()) / 1000));
+      return [0, cat(new Uint8Array([1]), le(left, 4), le(this.signed, 4), new TextEncoder().encode(location.origin))];
+    }
+    if (op === 0x08) {                                           // SIGN
+      const issued = this.issued; this.issued = null;            // spent by one attempt
+      if (!issued) return [2, none];
+      if (body.length > MAX_BASE) return [6, none];
+      if (this.now() - issued.at > ISSUED_MAX_AGE_MS) return [STALE, none];
+      const st = checkBase(body, issued.nonce, issued.created, hex(this.sid), location.origin);
+      if (st) return [st, none];
+      let sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, this.key, body));
+      // Low S, as the helper and the stick send it (the server refuses high S).
+      const s = BigInt('0x' + hex(sig.slice(32)));
+      if (s > P256_N / 2n) sig = cat(sig.slice(0, 32), unhex((P256_N - s).toString(16).padStart(64, '0')));
+      this.signed++;
       return [0, cat(sig, this.issue())];
     }
-    return [1, none];
+    return [1, none];                                            // DATA, FINISH: SIGN takes the whole base
   }
   // navigator.credentials with the server's JSON options; returns WebAuthn JSON.
   async webauthn(kind, pk) {
@@ -262,19 +408,35 @@ const signer = () => mode === 'browser' ? 'page signer' : 'helper';
 // Ends the session: the server is told first, with a signed request, while
 // the signer can still sign; then the signer wipes its key. After that the
 // server accepts nothing from the session, not even a request signed earlier.
-// When the server can't be told (the card was lifted first), it keeps the
-// session until it expires, but nothing new can be signed, and a request
-// signed before then is refused once its created time is 5 minutes old.
-const UNTOLD = 'it keeps the session until it expires, but a request signed before now is refused 5 minutes after it was signed';
+// When the server can't be told (the card was lifted first), it forgets the
+// session after 10 minutes without a request, but nothing new can be signed,
+// and a request signed before then is refused once its created time is 5
+// minutes old.
+const UNTOLD = 'it forgets the session after 10 minutes without a request, and a request signed before now is refused 5 minutes after it was signed';
 async function endSession() {
+  if (!session) return [0, 'There was no open session.'];
   let told;
   try {
     const res = await send(await signedFetch('POST', '/api/session/close', new Uint8Array(0)));
     told = res.json.ok ? 'The server forgot the session.' : `The server refused the close; ${UNTOLD}.`;
   } catch (e) { told = `The server wasn't told (${e.message}); ${UNTOLD}.`; }
-  const [st] = await card.call(0x06);
+  return [await dropSession(), told];
+}
+// Every way the page lets go of a session comes here: the signer is told
+// (CLOSE) while it may still hold the session, the page's copy of the handle
+// is overwritten, and the page forgets the session. Returns CLOSE's status
+// (0 when the signer had ended the session already, or wasn't asked).
+async function dropSession(tellSigner = true) {
+  const s = session;
   session = null; issued = null; showSession();
-  return [st, told];
+  if (!s) return 0;
+  let st = 0;
+  if (tellSigner) {
+    try { [st] = await card.call(0x06, s.handle); } catch { st = 0; }   // CLOSE
+    if (st === NO_SESSION || st === EXPIRED) st = 0;                    // it had ended already
+  }
+  s.handle.fill(0);
+  return st;
 }
 async function setMode(m) {
   if (session) await endSession();
@@ -285,12 +447,17 @@ async function setMode(m) {
   $('browserNote').style.display = m === 'browser' ? '' : 'none';
   $('browserNote').hidden = false;
 }
-let session = null;   // {sid, origin, expires, signed}
+// {sid, origin, expires, signed, handle}. The handle is made at ACTIVATE from
+// a secret this page sends and the signer's half in the answer, and starts
+// every later message: whatever reaches the signer after this page, even if
+// it reads ACTIVATE's answer, can't use the session without it.
+let session = null;
 let issued = null;    // nonce + created the helper pre-issued for the next request
 let last = null;      // last signed request (for replay)
 
 async function pollHelper() {
   if (mode === 'browser') return;
+  const asked = session;   // a session opened while this poll was on its way isn't judged by it
   try {
     const st = await (await fetch(HELPER + '/status')).json();
     $('helperState').textContent = 'running'; $('helperState').className = 'ok';
@@ -299,9 +466,9 @@ async function pollHelper() {
     $('cardState').className = st.card ? 'ok' : 'muted';
     $('fidoInfo').textContent = st.fido ? [(st.fido.versions || []).join(', '), st.fido.algorithms ? 'alg ' + st.fido.algorithms.join(',') : ''].filter(Boolean).join(' · ') : (st.fido_error || '—');
     $('fidoInfo').className = st.fido ? '' : (st.fido_error ? 'no' : 'muted');
-    if (session && !st.session) {
-      exchange({ title: 'Session ended', ok: true, note: `The helper closed the session (card lifted off the reader, or it expired). The server wasn't told; ${UNTOLD}.` });
-      session = null; issued = null; showSession();
+    if (session && session === asked && !st.session) {
+      exchange({ title: 'Session ended', ok: true, note: `The helper ended the session (the card lifted off the reader, the time limit, the computer slept, or a message without its handle). The server wasn't told; ${UNTOLD}.` });
+      dropSession();   // CLOSE too, in case the helper still holds it
     }
   } catch {
     $('helperState').textContent = 'not running: start helper/cryptnox_helper.py'; $('helperState').className = 'no';
@@ -310,6 +477,8 @@ async function pollHelper() {
 setInterval(pollHelper, 1000);
 $('mode').onchange = () => setMode($('mode').value);
 setMode(mode); pollHelper();
+if (HELPER_ASKED !== null) exchange({ title: 'Helper address ignored', ok: false,
+  note: `The page doesn't take the helper's address from a link (?helper=${HELPER_ASKED}): it sends the helper the session's secret and the card's PIN. It uses ${HELPER}, set where the console server starts.` });
 
 // ---------- sign-in that opens a session
 $('bRegister').onclick = async () => {
@@ -325,30 +494,50 @@ $('bRegister').onclick = async () => {
 $('bOpen').onclick = async () => {
   try {
     const ttl = +$('ttl').value;
+    await dropSession();                                       // CLOSE any session first (PREPARE would end it too)
     let [st, r] = await card.call(0x01);                       // PREPARE
     if (st) throw new Error('prepare: ' + ERR[st]);
     const sid = hex(r.slice(0, 8)), pub = hex(r.slice(8, 72));
-    const start = await (await fetch('/api/session/start', { method: 'POST', body: JSON.stringify({ sid, session_pub: pub, ttl }) })).json();
+    const start = await (await fetch('/api/session/start', { method: 'POST', body: JSON.stringify({ session_pub: pub, ttl }) })).json();
     if (!start.options) throw new Error(start.error || 'start failed (register first?)');
+    if (start.sid !== sid) throw new Error('the server derived another session id');
     const a = await card.webauthn('get', start.options.publicKey);
-    // Activate on the helper: it checks this is the client data the card just signed.
+    // Activate on the signer: it checks this is the client data the card
+    // just signed, and that the challenge commits to this key, the ttl and
+    // the server's time. The session's clock starts at that time. The page's
+    // secret goes only to the signer; the handle is a hash of it and the
+    // signer's half.
     const nonce = unhex(start.server_nonce), cdj = b64urlBytes(a.response.clientDataJSON);
-    const body = new Uint8Array(1 + nonce.length + 4 + cdj.length);
+    const secret = crypto.getRandomValues(new Uint8Array(HANDLE_LEN));
+    const body = new Uint8Array(1 + nonce.length + 4 + 8 + HANDLE_LEN + cdj.length);
     body[0] = nonce.length; body.set(nonce, 1);
-    new DataView(body.buffer).setUint32(1 + nonce.length, ttl, true);
-    body.set(cdj, 5 + nonce.length);
+    const dv = new DataView(body.buffer);
+    dv.setUint32(1 + nonce.length, ttl, true);
+    dv.setBigUint64(5 + nonce.length, BigInt(start.server_time), true);
+    body.set(secret, 13 + nonce.length);
+    body.set(cdj, 13 + HANDLE_LEN + nonce.length);
     [st, r] = await card.call(0x02, body);                     // ACTIVATE
-    if (st) throw new Error(signer() + ' refused to activate: ' + ERR[st]);
-    const origin = new TextDecoder().decode(r.slice(4));
-    const fin = await (await fetch('/api/session/finish', { method: 'POST', body: JSON.stringify({ sid, assertion: a }) })).json();
-    if (!fin.ok) throw new Error(fin.error || 'server refused the sign-in');
-    session = { sid, origin, expires: Date.now() + ttl * 1000, signed: 0 };
+    body.fill(0);
+    if (st) { secret.fill(0); throw new Error(signer() + ' refused to activate: ' + ERR[st]); }
+    const handle = await makeHandle(secret, r.slice(4, 4 + HANDLE_LEN));
+    secret.fill(0);
+    const origin = new TextDecoder().decode(r.slice(4 + HANDLE_LEN));
+    // From here the signer holds a session: if anything below fails, the
+    // catch lets it go (dropSession: CLOSE, and the handle overwritten).
+    session = { sid, origin, expires: Date.now() + ttl * 1000, signed: 0, handle };
     issued = null;
     showSession();
+    const fin = await (await fetch('/api/session/finish', { method: 'POST', body: JSON.stringify({ session_pub: pub, assertion: a }) })).json();
+    if (!fin.ok) throw new Error(fin.error || 'server refused the sign-in');
+    // The clock check: the server takes the session's clock offset from this
+    // first request, signed with its token as the tag, and must have it
+    // within 5 s of the token.
+    const clock = await send(await signedFetch('POST', '/api/session/clock', new TextEncoder().encode('{}'), { tag: fin.clock_token }));
+    if (clock.status !== 200) throw new Error('server refused the clock check: ' + JSON.stringify(clock.json));
     exchange({ title: 'Session opened', ok: true, note: mode === 'browser'
-      ? `Tap session ${sid} for ${origin}: the card vouched for this page's key; the server trusts it for ${ttl} s.`
-      : `Card session ${sid} for ${origin}; server trusts its key for ${ttl} s, while the card stays on the reader.` });
-  } catch (e) { exchange({ title: 'Open session', ok: false, note: e.message }); }
+      ? `Tap session ${sid} for ${origin}: the card vouched for this page's key; the server checked its clock and trusts it for ${ttl} s.`
+      : `Card session ${sid} for ${origin}; the server checked its clock and trusts its key for ${ttl} s, while the card stays on the reader.` });
+  } catch (e) { await dropSession(); exchange({ title: 'Open session', ok: false, note: e.message }); }
 };
 
 $('bClose').onclick = async () => {
@@ -375,33 +564,53 @@ async function signedFetch(method, path, body, opts = {}) {
   const digest = `sha-256=:${b64(await crypto.subtle.digest('SHA-256', body))}:`;
   t.digest = performance.now() - t0;
 
-  // The helper pre-issues the next nonce and time with every signature, so
+  // The signer pre-issues the next nonce and time with every signature, so
   // a request is normally one round trip (SIGN). BEGIN only when there's
-  // nothing issued yet, or what was issued is getting old.
-  t0 = performance.now();
-  let st, r;
-  if (!issued || Date.now() - issued.at > 20000) {
-    const host = new Uint8Array(8); new DataView(host.buffer).setBigUint64(0, BigInt(Math.floor(Date.now() / 1000)), true);
-    [st, r] = await card.call(0x03, host);                     // BEGIN
-    if (st) { issued = null; throw new Error(signer() + ' refused to begin: ' + ERR[st]); }
-    const dv = new DataView(r.buffer, r.byteOffset);
-    issued = { nonce: dv.getUint32(0, true), created: Number(dv.getBigUint64(4, true)), keyid: hex(r.slice(12, 20)), at: Date.now() };
-  }
-  t.begin = performance.now() - t0;
-  let nonce = issued.nonce; const created = issued.created, keyid = issued.keyid;
-  if (opts.ownNonce) nonce += 5;
-
+  // nothing issued yet, or what was issued is getting old. The signer itself
+  // refuses issued values older than 5 s (STALE): then BEGIN once and retry.
+  // Every message starts with the session's handle; BEGIN carries nothing
+  // else (the signer's clock counts from the server's time, not this page's).
+  // NO_SESSION means the session is gone (time limit, the card lifted, or a
+  // message without the handle): sign in again.
+  const handle = opts.handle || (session && session.handle);
+  if (!handle) throw new Error('no session: sign in first');
+  const withHandle = bytes => cat(handle, bytes);
+  const gone = st => {
+    issued = null;
+    const ended = st === NO_SESSION || st === EXPIRED;
+    if (ended && !opts.handle) dropSession(false);
+    return ended ? `the session has ended on the ${signer()}; sign in again` : ERR[st];
+  };
   const url = location.origin + path;
   const comp = { '@method': method, '@target-uri': url, 'content-digest': digest, 'content-type': 'application/json' };
-  const params = `(${COMPONENTS.map(c => `"${c}"`).join(' ')});created=${created};nonce="${nonce}";keyid="${keyid}";alg="ecdsa-p256-sha256"`;
-  const base = COMPONENTS.map(c => `"${c}": ${comp[c]}`).join('\n') + `\n"@signature-params": ${params}`;
+  let st, r, params, base;
+  t.begin = 0; t.sign = 0;
+  for (let attempt = 0; ; attempt++) {
+    t0 = performance.now();
+    if (!issued || performance.now() - issued.at > 4000) {
+      [st, r] = await card.call(0x03, withHandle(new Uint8Array()));   // BEGIN
+      if (st) throw new Error(signer() + ' refused to begin: ' + gone(st));
+      const dv = new DataView(r.buffer, r.byteOffset);
+      issued = { nonce: dv.getUint32(0, true), created: Number(dv.getBigUint64(4, true)), keyid: hex(r.slice(12, 20)), at: performance.now() };
+    }
+    t.begin += performance.now() - t0;
+    let nonce = issued.nonce; const created = issued.created, keyid = issued.keyid;
+    if (opts.ownNonce) nonce += 5;
+    params = `(${COMPONENTS.map(c => `"${c}"`).join(' ')});created=${created};nonce="${nonce}";keyid="${keyid}";alg="ecdsa-p256-sha256"`
+      + (opts.tag ? `;tag="${opts.tag}"` : '');
+    base = COMPONENTS.map(c => `"${c}": ${comp[c]}`).join('\n') + `\n"@signature-params": ${params}`;
 
-  t0 = performance.now();
-  [st, r] = await card.call(0x08, new TextEncoder().encode(base));  // SIGN (whole base, one message)
-  t.sign = performance.now() - t0;
-  if (st) { issued = null; throw new Error(signer() + ' refused to sign: ' + ERR[st]); }
+    t0 = performance.now();
+    [st, r] = await card.call(0x08, withHandle(new TextEncoder().encode(base)));  // SIGN (whole base, one message)
+    t.sign += performance.now() - t0;
+    // STALE spent the issued values: BEGIN once more and retry, only once.
+    if (st === STALE && attempt === 0) { issued = null; continue; }
+    break;
+  }
+  const keyid = issued.keyid;
+  if (st) throw new Error(signer() + ' refused to sign: ' + gone(st));
   const next = new DataView(r.buffer, r.byteOffset);
-  issued = { nonce: next.getUint32(64, true), created: Number(next.getBigUint64(68, true)), keyid, at: Date.now() };
+  issued = { nonce: next.getUint32(64, true), created: Number(next.getBigUint64(68, true)), keyid, at: performance.now() };
   r = r.slice(0, 64);
 
   const headers = {
@@ -463,8 +672,11 @@ document.querySelectorAll('[data-atk]').forEach(b => b.onclick = async () => {
       return exchange({ title: 'Attack: page picks its own nonce', ok: false, note: `The ${signer()} signed it (unexpected).` });
     }
     if (a === 'afterclose') {
+      // Keep a copy of the old handle to show the signer refuses it once closed.
+      const old = session && session.handle.slice();
+      if (!old) throw new Error('open a session first');
       await endSession();
-      try { await signedFetch('POST', '/api/transfer', new TextEncoder().encode('{"amount":1}')); }
+      try { await signedFetch('POST', '/api/transfer', new TextEncoder().encode('{"amount":1}'), { handle: old }); }
       catch (e) { return exchange({ title: 'Attack: sign after the session closed', ok: true, note: `Refused by the ${signer()} — ${e.message}.` }); }
       return exchange({ title: 'Attack: sign after close', ok: false, note: 'Signed (unexpected).' });
     }

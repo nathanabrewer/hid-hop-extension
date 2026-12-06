@@ -6,7 +6,7 @@
 so the page can be tried in a browser without hardware.
 
     .venv/bin/python tests/fake_stack.py
-    open "http://localhost:18766/?helper=http://localhost:18767"
+    open "http://localhost:18766/"     (the console tells the page its helper is on 18767)
 
 POST /fake/remove and /fake/place on the helper port simulate lifting the
 card off the reader and putting it back.
@@ -41,9 +41,10 @@ def main():
                 return self.send(200, {"card": True})
             return super().do_POST()
 
+    t.api.HELPER_PORT = t.HELPER_PORT   # the console writes this into the page
     for srv in (*t.api.bind_loopback(t.API_PORT, t.api.Handler), *t.helper.bind_loopback(t.HELPER_PORT, Helper)):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-    print(f"console {t.ORIGIN}/?helper={t.HELPER}", flush=True)
+    print(f"console {t.ORIGIN}/ (helper {t.HELPER})", flush=True)
     while True:
         time.sleep(3600)
 

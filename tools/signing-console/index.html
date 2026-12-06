@@ -4,6 +4,7 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
+<meta name="helper-port" content="8767">
 <title>Cryptnox signing console</title>
 <style>
   .viz-root, :root {
@@ -168,11 +169,13 @@ const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).
 // ---------- Cryptnox helper over localhost HTTP
 // Same session messages the dongle takes over serial (op byte + body, reply
 // status byte + body), so everything below is transport-agnostic.
-// The page gives the helper the session's secret and the card's PIN, so a
-// ?helper= address is taken only if it is another port on localhost.
+// The page gives the helper the session's secret and the card's PIN, so its
+// address is not taken from the link: the console server writes the helper's
+// port into the page from its own settings (CONSOLE_HELPER_PORT, 8767 by
+// default), and the host is always localhost.
+const HELPER_PORT = +document.querySelector('meta[name="helper-port"]').content;
+const HELPER = 'http://localhost:' + (Number.isInteger(HELPER_PORT) && HELPER_PORT > 0 && HELPER_PORT < 65536 ? HELPER_PORT : 8767);
 const HELPER_ASKED = new URLSearchParams(location.search).get('helper');
-const HELPER_OK = /^http:\/\/localhost:[1-9][0-9]{0,4}$/.test(HELPER_ASKED || '') && +HELPER_ASKED.split(':')[2] <= 65535;
-const HELPER = HELPER_OK ? HELPER_ASKED : 'http://localhost:8767';
 class CardHelper {
   async post(path, obj) {
     const res = await fetch(HELPER + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
@@ -454,6 +457,7 @@ let last = null;      // last signed request (for replay)
 
 async function pollHelper() {
   if (mode === 'browser') return;
+  const asked = session;   // a session opened while this poll was on its way isn't judged by it
   try {
     const st = await (await fetch(HELPER + '/status')).json();
     $('helperState').textContent = 'running'; $('helperState').className = 'ok';
@@ -462,9 +466,9 @@ async function pollHelper() {
     $('cardState').className = st.card ? 'ok' : 'muted';
     $('fidoInfo').textContent = st.fido ? [(st.fido.versions || []).join(', '), st.fido.algorithms ? 'alg ' + st.fido.algorithms.join(',') : ''].filter(Boolean).join(' · ') : (st.fido_error || '—');
     $('fidoInfo').className = st.fido ? '' : (st.fido_error ? 'no' : 'muted');
-    if (session && !st.session) {
+    if (session && session === asked && !st.session) {
       exchange({ title: 'Session ended', ok: true, note: `The helper ended the session (the card lifted off the reader, the time limit, the computer slept, or a message without its handle). The server wasn't told; ${UNTOLD}.` });
-      dropSession(false);
+      dropSession();   // CLOSE too, in case the helper still holds it
     }
   } catch {
     $('helperState').textContent = 'not running: start helper/cryptnox_helper.py'; $('helperState').className = 'no';
@@ -473,8 +477,8 @@ async function pollHelper() {
 setInterval(pollHelper, 1000);
 $('mode').onchange = () => setMode($('mode').value);
 setMode(mode); pollHelper();
-if (HELPER_ASKED && !HELPER_OK) exchange({ title: 'Helper address ignored', ok: false,
-  note: `?helper=${HELPER_ASKED} is not http://localhost:<port>, so the page uses ${HELPER}. It sends the helper the session's secret and the card's PIN.` });
+if (HELPER_ASKED !== null) exchange({ title: 'Helper address ignored', ok: false,
+  note: `The page doesn't take the helper's address from a link (?helper=${HELPER_ASKED}): it sends the helper the session's secret and the card's PIN. It uses ${HELPER}, set where the console server starts.` });
 
 // ---------- sign-in that opens a session
 $('bRegister').onclick = async () => {
@@ -490,7 +494,7 @@ $('bRegister').onclick = async () => {
 $('bOpen').onclick = async () => {
   try {
     const ttl = +$('ttl').value;
-    await dropSession(false);                                  // PREPARE ends any session on the signer
+    await dropSession();                                       // CLOSE any session first (PREPARE would end it too)
     let [st, r] = await card.call(0x01);                       // PREPARE
     if (st) throw new Error('prepare: ' + ERR[st]);
     const sid = hex(r.slice(0, 8)), pub = hex(r.slice(8, 72));

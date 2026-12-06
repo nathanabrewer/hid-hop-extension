@@ -143,9 +143,17 @@ page_secret a0..af and half b0..bf give the handle
   prepared key.
 - **What it shows.** `GET /status` gives the reader, the card and recent
   events only to an allowed page origin; any other caller learns only that
-  the helper runs. The events never name an origin or a session. Whether a
+  the helper runs. The events never name an origin or a session, and those
+  that belong to one page origin (its session opening and ending, its
+  sign-ins, its failed requests) are listed only to that origin; the shared
+  ones are the reader, the card and the random generator. Whether a
   session is open is told only to the origin that opened it. The session's
   details go only to the page holding its handle (INFO).
+- **Where the page finds the helper.** The console server writes the
+  helper's port into the page from its own settings (`CONSOLE_HELPER_PORT`,
+  8767 by default); the host is always `localhost`. The page sends the helper
+  the session's secret and the card's PIN, so no link can choose that
+  address. Every way the page lets go of a session sends CLOSE first.
 
 ## 5. What the server does
 

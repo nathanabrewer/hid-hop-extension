@@ -55,6 +55,12 @@ PORT = int(os.environ.get("CONSOLE_PORT", "8766"))
 # public origin; the WebAuthn RP ID is its host name.
 ORIGIN = os.environ.get("CONSOLE_ORIGIN", f"http://localhost:{PORT}").rstrip("/")
 RP_ID = urlparse(ORIGIN).hostname
+# The helper's port, written into the page. The page sends the helper the
+# session's secret and the card's PIN, so its address comes from here, where
+# the console starts, and never from a link.
+HELPER_PORT = int(os.environ.get("CONSOLE_HELPER_PORT", "8767"))
+if not 0 < HELPER_PORT < 65536:
+    raise SystemExit("CONSOLE_HELPER_PORT must be a TCP port")
 TAG = b"hidhop-session-v2"
 MAX_AGE_S = 300            # a signature is accepted at most this long after its created
 MAX_AHEAD_S = 5            # created may be ahead of this server's clock by this much at most
@@ -397,7 +403,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         forget_stale()
         if self.path.split("?", 1)[0] in ("/", "/index.html"):
-            page = (HERE / "index.html").read_bytes()
+            page = (HERE / "index.html").read_bytes().replace(
+                b'<meta name="helper-port" content="8767">',
+                b'<meta name="helper-port" content="%d">' % HELPER_PORT, 1)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(page)))

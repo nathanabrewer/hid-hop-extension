@@ -56,6 +56,8 @@ API_PORT = int(os.environ.get("CONSOLE_TEST_PORT") or 0) or free_loopback_port()
 HELPER_PORT = int(os.environ.get("HELPER_TEST_PORT") or 0) or free_loopback_port(avoid=(API_PORT,))
 ORIGIN = f"http://localhost:{API_PORT}"
 ORIGIN2 = "http://localhost:18799"     # a second page origin the helper allows
+# The events that belong to one page origin, listed only to it.
+PAGE_EVENTS = ("session opened", "session ended", "assertion", "credential created")
 HELPER = f"http://localhost:{HELPER_PORT}"
 
 
@@ -344,9 +346,13 @@ def main():
     ok(code == 200 and status["session"] is True and status["card"] and status["events"]
        and not any(page.sid in e["msg"] or ORIGIN in e["msg"] or "localhost" in e["msg"] for e in status["events"]),
        "/status, to the page that opened the session: open, and no origin or id in any event")
+    ok(any(e["msg"] == "session opened" for e in status["events"]),
+       "/status, to the page that opened the session: its own session's events are listed")
     code, status = http("GET", HELPER + "/status", headers={"Origin": ORIGIN2})
     ok(code == 200 and status["session"] is False,
        "/status, to another allowed origin: no session (it isn't that page's)")
+    ok(not any(e["msg"].startswith(PAGE_EVENTS) for e in status["events"]),
+       "/status, to another allowed origin: none of the first page's session or sign-in events")
     code, status = http("GET", HELPER + "/status")
     ok(code == 200 and status == {"running": True},
        "/status, to a caller with no allowed Origin: only that the helper runs")
@@ -490,6 +496,11 @@ def main():
     st, _ = page.call(helper.OP_INFO, origin=ORIGIN2)
     ok(st == helper.NOT_AUTHORIZED and not session.is_open(ORIGIN) and session.key is None,
        "the right handle from another allowed origin: 0x03, and the session ends")
+    _, mine = http("GET", HELPER + "/status", headers={"Origin": ORIGIN})
+    _, theirs = http("GET", HELPER + "/status", headers={"Origin": ORIGIN2})
+    ok(any(e["msg"].startswith("session ended") for e in mine["events"])
+       and not any(e["msg"].startswith(PAGE_EVENTS) for e in theirs["events"]),
+       "the end is listed to the page whose session it was, not to the other allowed origin")
     st, _ = page.begin()
     ok(st == helper.NO_SESSION, "after that, the handle opens nothing from its own origin either")
 

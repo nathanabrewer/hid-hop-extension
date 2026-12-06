@@ -44,7 +44,8 @@ def run(ctx, mode):
     pg = guard(ctx, ctx.new_page(), transport="nfc", hasUserVerification=False, isUserVerified=False)
     errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))
-    pg.goto(f"{CONSOLE}/?mode={mode}&helper={HELPER}")
+    pg.goto(f"{CONSOLE}/?mode={mode}")
+    check(f"{mode}: the page calls the helper port the console server set", pg.evaluate("HELPER") == HELPER)
     time.sleep(0.5)
     check(f"{mode}: the page is in {mode} mode", pg.input_value("#mode") == mode)
 
@@ -105,7 +106,14 @@ def run(ctx, mode):
     check(f"{mode}: a sign-in the server refuses: the page and the {mode if mode == 'helper' else 'page signer'} let the session go",
           pill == "FAILED" and "refused for the test" in note and gone, (title, pill, note, gone))
     if mode == "helper":
+        # Opening a session while one is open: the page sends CLOSE first,
+        # rather than leaving the old session to PREPARE.
         click("#bOpen", 1.5)
+        click("#bOpen", 1.5)
+        st = json.loads(urllib.request.urlopen(urllib.request.Request(HELPER + "/status", headers={"Origin": CONSOLE})).read())
+        ends = [e["msg"] for e in st["events"] if e["msg"].startswith("session ended")]
+        check("helper: a new sign-in CLOSEs the open session first", ends and ends[-1] == "session ended: closed by the page"
+              and st.get("session") is True, (ends, st.get("session")))
         urllib.request.urlopen(urllib.request.Request(HELPER + "/fake/remove", data=b"{}", method="POST",
                                                       headers={"Origin": CONSOLE}))
         time.sleep(1.5)
@@ -221,15 +229,17 @@ with sync_playwright() as p:
     check("page signer: ACTIVATE refuses client data with topOrigin", clock["topOrigin"] == 3, clock)
     check("page signer: 24 of 24 signatures are low-S", clock["highS"] == 0, clock)
 
-    # A ?helper= address other than localhost is ignored, and the page says so.
-    # (Browser mode: the page then never calls the default helper port.)
-    pg2 = guard(ctx, ctx.new_page(), transport="nfc", hasUserVerification=False, isUserVerified=False)
-    pg2.goto(f"{CONSOLE}/?mode=browser&helper=https://attacker.example")
-    time.sleep(0.3)
-    used = pg2.evaluate("HELPER")
-    check("page: ?helper=https://attacker.example is ignored and the page says so",
-          used == "http://localhost:8767" and pg2.inner_text(".exch b") == "Helper address ignored", used)
-    pg2.close()
+    # A ?helper= address is never taken, not even another localhost port (a
+    # local program could listen there and receive the secret and the PIN):
+    # the page keeps the console server's helper port and says so.
+    for asked in ("https://attacker.example", "http://localhost:1", "http://localhost:8767"):
+        pg2 = guard(ctx, ctx.new_page(), transport="nfc", hasUserVerification=False, isUserVerified=False)
+        pg2.goto(f"{CONSOLE}/?mode=browser&helper={asked}")
+        time.sleep(0.3)
+        used = pg2.evaluate("HELPER")
+        check(f"page: ?helper={asked} is ignored and the page says so",
+              used == HELPER and pg2.inner_text(".exch b") == "Helper address ignored", used)
+        pg2.close()
     with urllib.request.urlopen(CONSOLE + "/") as r:
         csp, xfo = r.headers.get("Content-Security-Policy"), r.headers.get("X-Frame-Options")
     check("console: the page is sent with frame-ancestors 'none' and X-Frame-Options DENY",

@@ -93,13 +93,24 @@ events = []            # recent helper events, for /status
 events_lock = threading.Lock()
 
 
-def note(msg, public=None):
+def note(msg, public=None, owner=None):
     """Log `msg`. /status lists `public` instead when it is given, so a
-    session's details stay out of what any local program can read there."""
+    session's details stay out of what any local program can read there.
+    An event with an `owner` (the page origin it belongs to: its session,
+    its sign-in, its failed request) is listed only to that origin, so one
+    allowed page can't watch another's sessions open and end."""
     print(time.strftime("%H:%M:%S"), msg, flush=True)
     with events_lock:
-        events.append({"t": time.time(), "msg": public or msg})
+        events.append({"t": time.time(), "msg": public or msg, "owner": owner})
         del events[:-50]
+
+
+def events_for(origin):
+    """The recent events an allowed page origin may see: the shared ones
+    (the reader, the card, the generator) and its own."""
+    with events_lock:
+        mine = [{"t": e["t"], "msg": e["msg"]} for e in events if e["owner"] in (None, origin)]
+    return mine[-10:]
 
 
 def say(text, enabled):
@@ -366,7 +377,7 @@ class Session:
         """Every way a session ends comes here. Call with the lock held."""
         if self.active:
             note(f"session {self.sid.hex()} ended: {why} ({self.signed} signed)",
-                 public=f"session ended: {why}")
+                 public=f"session ended: {why}", owner=self.origin)
         self._reset()
 
     def close(self, why):
@@ -531,7 +542,7 @@ class Session:
         self.clock_unix, self.clock_at, self.wall_at = server_time, now, self.wall()
         threading.Thread(target=self._watcher, args=(self.watch,), daemon=True).start()
         note(f"session {self.sid.hex()} open for {origin}, {ttl} s, while the card stays on the reader",
-             public="session opened")
+             public="session opened", owner=origin)
         return OK, struct.pack("<I", ttl) + stick_half + origin.encode()
 
     def _issue(self):
@@ -771,8 +782,7 @@ def make_handler(auth, session, reader, allowed):
                 info = auth.info()
             except Exception as e:
                 err = str(e)
-            with events_lock:
-                recent = list(events[-10:])
+            recent = events_for(origin)
             card = reader.present.is_set()
             out = {"reader": (reader.name if card else ", ".join(reader.readers)) or None,
                    "readers": reader.readers, "card": card,
@@ -802,12 +812,12 @@ def make_handler(auth, session, reader, allowed):
                     opts = req["publicKey"]
                     if self.path.endswith("create"):
                         out = auth.register(opts, origin, req.get("pin"))
-                        note(f"credential created for {origin}", public="credential created")
+                        note(f"credential created for {origin}", public="credential created", owner=origin)
                     else:
                         out, cdh, up = auth.sign_in(opts, origin, req.get("pin"))
                         session.saw_assertion(cdh, up, origin)
                         note(f"assertion for {origin} (user present: {up})",
-                             public=f"assertion (user present: {up})")
+                             public=f"assertion (user present: {up})", owner=origin)
                     return self.send(200, out)
                 return self.send(404, {"error": "not found"})
             except NeedPin:
@@ -815,7 +825,7 @@ def make_handler(auth, session, reader, allowed):
             except CardError as e:
                 return self.send(409, {"error": str(e)})
             except Exception as e:
-                note(f"{self.path}: {type(e).__name__}: {e}")
+                note(f"{self.path}: {type(e).__name__}: {e}", owner=origin)
                 return self.send(400, {"error": f"{type(e).__name__}: {e}"})
 
     return Handler

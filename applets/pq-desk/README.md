@@ -145,7 +145,7 @@ The applet is ready for a first card run; none has happened yet.
 ```
 JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --sim vectors.txt --reps 5 --perm-reps 30
 JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --list
-JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --reader <part of name> vectors.txt --reps 3 --perm-reps 30
+JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --reader <part of name> vectors.txt --reps 3 --perm-reps 30 [--max-perm 16]
 ```
 
 On macOS the runner points the JDK at the system's PC/SC library itself. The PC/SC transport has not

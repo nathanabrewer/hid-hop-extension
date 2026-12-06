@@ -249,6 +249,7 @@ public final class CardTiming {
     }
 
     private final List<String> stopped = new ArrayList<>();
+    private int maxPerm = 16;
 
     /**
      * Runs one test. A refusal or an error ends that test only: it is
@@ -309,11 +310,15 @@ public final class CardTiming {
         // Per-permutation time: the slope of command time against the number of permutations.
         section("Keccak-f timing", () -> {
             ok(send(apdu(0x10, 1, 0, new byte[0], 0, 0)), "warm-up");
-            int[] counts = {1, 16, 64};
+            // Kept short by default (16 permutations, about 2 s at the 0.14 s
+            // another project measured): some contactless readers give up on a
+            // command after about 5 s. --max-perm raises it on a reader that
+            // waits.
+            int[] counts = {1, Math.max(2, maxPerm / 4), maxPerm};
             List<double[]> points = new ArrayList<>();
-            List<Long> ones = new ArrayList<>(), sixtyFours = new ArrayList<>();
+            List<Long> ones = new ArrayList<>(), longest = new ArrayList<>();
             for (int n : counts) {
-                List<Long> times = n == 1 ? ones : n == 64 ? sixtyFours : new ArrayList<>();
+                List<Long> times = n == 1 ? ones : n == maxPerm ? longest : new ArrayList<>();
                 for (int i = 0; i < permReps; i++) {
                     long s = System.nanoTime();
                     ok(send(apdu(0x10, n, 0, new byte[0], 0, 0)), "permutations");
@@ -334,14 +339,14 @@ public final class CardTiming {
             }
             System.out.println("one Keccak-f[1600] permutation: " + ms(slope) + " (least-squares slope over "
                     + points.size() + " commands); command overhead: " + ms(my - slope * mx));
-            // The spread per permutation: each 64-permutation command, less the
+            // The spread per permutation: each longest command, less the
             // median 1-permutation command (the command's own overhead), over 63.
             double base = median(ones);
             List<Double> per = new ArrayList<>();
-            for (long d : sixtyFours) {
-                per.add((d - base) / 63.0);
+            for (long d : longest) {
+                per.add((d - base) / (maxPerm - 1.0));
             }
-            System.out.println("one Keccak-f[1600] permutation, per 64-permutation command: " + spread(per));
+            System.out.println("one Keccak-f[1600] permutation, per " + maxPerm + "-permutation command: " + spread(per));
         });
 
         section("ML-KEM-512", () -> {
@@ -411,6 +416,7 @@ public final class CardTiming {
         }
         int reps = 3;
         int permReps = -1;
+        int maxPermArg = 16;
         boolean skipRsa = false;
         String reader = null;
         boolean sim = false;
@@ -422,6 +428,8 @@ public final class CardTiming {
                 reader = args[++i];
             } else if (args[i].equals("--reps") && i + 1 < args.length) {
                 reps = Integer.parseInt(args[++i]);
+            } else if (args[i].equals("--max-perm") && i + 1 < args.length) {
+                maxPermArg = Integer.parseInt(args[++i]);
             } else if (args[i].equals("--perm-reps") && i + 1 < args.length) {
                 permReps = Integer.parseInt(args[++i]);
             } else if (args[i].equals("--skip-rsa")) {
@@ -430,13 +438,14 @@ public final class CardTiming {
                 vectors = Path.of(args[i]);
             }
         }
-        if (sim == (reader != null) || vectors == null || reps < 1) {
-            System.err.println("usage: CardTiming (--sim | --reader <part of name>) vectors.txt [--reps k] [--perm-reps k] [--skip-rsa] | --list");
+        if (sim == (reader != null) || vectors == null || reps < 1 || maxPermArg < 2 || maxPermArg > 255) {
+            System.err.println("usage: CardTiming (--sim | --reader <part of name>) vectors.txt [--reps k] [--perm-reps k] [--max-perm n] [--skip-rsa] | --list");
             System.exit(2);
         }
         CardTiming ct;
         try (Transport t = sim ? new SimTransport(APPLET_AID) : new PcscTransport(reader)) {
             ct = new CardTiming(t);
+            ct.maxPerm = maxPermArg;
             ct.runAll(vectors, reps, permReps > 0 ? permReps : reps, skipRsa);
         }
         System.out.println("failures: " + ct.failures);

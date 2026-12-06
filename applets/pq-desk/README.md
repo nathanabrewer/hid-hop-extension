@@ -27,12 +27,13 @@ because on a card they live in persistent memory, where writes are slow and wear
 | `src/org/hidhop/pq/Keccak.java` | Keccak-f[1600] with SHA3-256, SHA3-512, SHAKE128 and SHAKE256. The state is 200 transient bytes; a permutation runs on 50 int local variables. It counts its permutations. |
 | `src/org/hidhop/pq/MlKem512.java` | ML-KEM-512 decapsulation (FIPS 203), streamed to fit the RAM: see below |
 | `src/org/hidhop/pq/PqDeskApplet.java` | A desk applet that exposes the hashes and ML-KEM-512 decapsulation over APDUs, runs permutations for timing, and reports the cost of the last operation and the card's free memory |
+| `src/org/hidhop/pq/Capabilities.java` | The card's own cryptography, as a capability test: P-256 ECDSA, AES-256, SHA-256 per block, RSA-2048 and an algorithm sweep (see below) |
 | `test/org/hidhop/pq/KeccakDeskTest.java` | Checks the applet in jCardSim against the JDK's SHA-3 and Python's hashlib SHAKE, across every rate boundary and over several commands |
 | `test/org/hidhop/pq/MlKemDeskTest.java` | Checks decapsulation in jCardSim against vector files, and the arithmetic against exact formulas over every input |
 | `make-mlkem-vectors.py` | Makes those vector files from NIST's published FIPS 203 vectors and from fresh OpenSSL keys |
-| `host/org/hidhop/pq/host/` | `CardTiming`, the timing runner, with a jCardSim transport for desk runs and a PC/SC one for a card |
+| `host/org/hidhop/pq/host/` | `CardTiming`, the timing runner, with a jCardSim transport for desk runs and a PC/SC one for a card; `CardCapabilities`, its checks of the card's own cryptography |
 | `run-card-timing.sh` | Builds and runs `CardTiming` |
-| `build-cap.sh` | Builds the CAP file with Oracle's Java Card Development Kit Tools (untested: see below) |
+| `build-cap.sh` | Builds the CAP file with Oracle's Java Card Development Kit Tools and checks it with the kit's verifier |
 
 ## ML-KEM-512 decapsulation
 
@@ -59,6 +60,39 @@ it.
 
 Not yet: key generation and encapsulation on the card, and a measurement of whether the card's
 interpreter runs the branch-free code in constant time.
+
+## The card's own cryptography (capability test)
+
+What a card can do for signing besides FIDO2, with post-quantum signing in mind. This is a test on a
+test card, not a product path: every key is made on the card or invented by the host, and only
+public keys leave the card. Every object is made on first use, so the install never depends on an
+algorithm the card may lack, and the applet's own transient memory stays at 1,592 bytes (the card's
+crypto objects may use some of their own; the runner prints the free memory at the end).
+
+| INS | What |
+|---|---|
+| 0x30 | Make a P-256 key pair on the card (the secp256r1 parameters are set on the keys first: Java Card 3.0.5 has no named curves); returns the public point W |
+| 0x31 | ECDSA with SHA-256 over the data, hashed on the card, over several commands if needed; returns the DER signature. The runner verifies it with the JDK against W |
+| 0x40 | Make an AES-256 key from the card's random generator; it never leaves the card |
+| 0x41 | AES-256 ECB or CBC (zero IV) with that key, encrypt or decrypt; the runner checks the round trip |
+| 0x42, 0x43 | Load an invented AES key (16 or 32 bytes), then ECB, CBC or AES-CMAC with it, checked against the JDK, a host AES-CMAC (RFC 4493) and RFC 4493's own example MACs |
+| 0x44 | SHA-256 of one 64-byte block repeated N times: the time per block is the slope over N. It prices hash-based signatures (LMS and XMSS, NIST SP 800-208) on the card, the post-quantum signing route that needs no Keccak |
+| 0x58, 0x59, 0x5A | RSA-2048 (CRT): make a key pair, sign with PKCS#1 v1.5 and SHA-256, read the modulus, exponent and signature (128 bytes at a time); the runner verifies with the JDK |
+| 0x60 | Algorithm sweep: tries `getInstance` (or `buildKey`) for a list of MessageDigest, Signature, Cipher, KeyAgreement, KeyBuilder and RandomData ids and answers which the card accepts. It runs once per install, and each command ends with a request for object deletion |
+
+An algorithm the card refuses is answered with its reason: 0x6F10 plus CryptoException's reason
+(0x6F13 is NO_SUCH_ALGORITHM), 0x6F20 plus SystemException's. No INS that GlobalPlatform's card
+manager uses (such as 0x50, INITIALIZE UPDATE) is used, so the runner's guard stays exact.
+
+Ids newer than jCardSim 2.2.2's API (ECDSA with SHA-256 is 33, RSA PKCS#1 with SHA-256 is 40,
+AES-CMAC is 49, the SHA-3 digests 8 to 11, and others in the sweep) are written as numbers, so the
+same source builds for the desk and converts against the 3.0.5 API; the card answers for itself.
+The values were checked against JCAlgTest's table of Java Card constants.
+
+On the desk, jCardSim 2.2.2 has no 256-bit EC keys, no ECDSA with SHA-256, no RSA with SHA-256 and
+no AES-CMAC, so those paths report "refused" there and are first exercised on a card; the host's
+P-256 import and check are tested on a key the JDK makes, and its AES-CMAC on RFC 4493's examples.
+jCardSim's list of supported ids says nothing about a card's.
 
 ## Running the desk tests
 
@@ -99,15 +133,19 @@ The applet is ready for a first card run; none has happened yet.
 - **Timing runner.** `run-card-timing.sh` selects the applet and sends only its own commands; it
   refuses everything else (checked at the start of each run), so it never talks to the card
   manager. It prints the free memory, checks SHA3-256 against the JDK, takes the time of one
-  Keccak-f permutation as the slope of command time over 1, 16 and 64 permutations, loads one test
-  key from a vector file and times decapsulation of a valid and of a one-bit-modified ciphertext,
-  interleaved, checking both keys. The difference of the two medians is a first look at whether
-  implicit rejection is constant-time on the card; it is not a proof.
+  Keccak-f permutation as the slope of command time over 1, 16 and 64 permutations (and its spread
+  per 64-permutation command), loads one test key from a vector file and times decapsulation of a
+  valid and of a one-bit-modified ciphertext, interleaved, checking both keys. The difference of the
+  two medians is a first look at whether implicit rejection is constant-time on the card; it is not
+  a proof. Then it runs the capability test above, and prints the free memory again. Times are
+  given as min, median, p95 and max. Commands carry at most 240 bytes of data and, when they carry
+  data, Le = 00 (ISO 7816-4 case 4). `--skip-rsa` leaves out RSA-2048, whose key generation can
+  take a card a long time.
 
 ```
-JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --sim vectors.txt --reps 20
+JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --sim vectors.txt --reps 5 --perm-reps 30
 JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --list
-JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --reader <part of name> vectors.txt --reps 3
+JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar applets/pq-desk/run-card-timing.sh --reader <part of name> vectors.txt --reps 3 --perm-reps 30 [--max-perm 16]
 ```
 
 On macOS the runner points the JDK at the system's PC/SC library itself. The PC/SC transport has not
@@ -115,17 +153,42 @@ run against a reader yet.
 
 - **CAP file.** `build-cap.sh` compiles for Java 8 against the Java Card 3.0.5 API and converts with
   Oracle's Java Card Development Kit Tools (26.1) for target 3.0.5 with int support, then runs the
-  kit's off-card verifier and prints the CAP's SHA-256. It is **untested**: it was written before
-  the kit was on this computer, and its TODO lines name what to confirm from the kit's user guide.
-- The first card numbers will be taken contactless, on the bench's NFC reader, and are labelled so:
-  a contactless card may run slower than on a contact reader.
+  kit's off-card verifier and prints the CAP's SHA-256. It calls the converter and the verifier
+  with `java -cp` on the kit's jars and runs nothing from the kit's `bin/`. With Tools 26.1 the CAP
+  converts and verifies with no errors; its components come to 12,672 bytes, 8,930 of them code
+  (the Method component).
+- Card numbers are taken contactless and labelled so: a contactless card may run slower than on a
+  contact reader.
+
+## First card run (2026-12-06)
+
+A blank NXP JCOP 4 (P71D321, Java Card 3.0.5) on an NFC reader, contactless; the CAP built with
+Tools 26.1 as above, loaded through the project's bench process. The run took
+about four minutes with `--reps 3 --perm-reps 30`; every check passed and the card refused none of
+the tests. Times are measured on the computer, per command, so they include the contactless link.
+
+| What | Result |
+|---|---|
+| Free transient memory before the applet allocated (reset / deselect) | 3,990 / 3,984 bytes |
+| ... after it allocated its 1,592 bytes | 2,390 / 2,384 bytes |
+| Free persistent memory | 32,767 bytes or more (the most the short form of the API reports) |
+| One Keccak-f[1600] permutation | 190.6 ms (slope over 90 commands; per 16-permutation command: median 191.0, p95 191.9 ms) |
+| ML-KEM-512 decapsulation, NIST's test key (26 permutations) | 16.26 s median for the computing command; all checks of the key and of implicit rejection passed |
+| Modified minus valid ciphertext, medians | 10.4 ms (0.06%), within the spread of three runs: not a constant-time measurement |
+| P-256 key generation on the card / ECDSA-SHA256 sign of 200 bytes | 46 / 50 ms median, signatures verified by the JDK |
+| RSA-2048 key generation / sign | 2.90 s median (5.0 s max) / 116 ms median, verified by the JDK |
+| AES-256 ECB or CBC, 240 bytes / AES-CMAC, 100 bytes | about 22 / 14.5 ms per command, mostly the link; known answers matched |
+| SHA-256 on the card | 1.94 ms per 64-byte block (slope over 120 commands) |
+| Not on the card | SHA-3 (so Keccak runs in applet code), HMAC, XDH key agreement |
+
+In the algorithm sweep, run last, several types the earlier tests had already used (AES-CBC,
+AES-CMAC) answered "no transient space": by then the card's own cryptography had taken about 450 more
+bytes of RAM. Those answers mean the RAM ran out, not that the algorithm is missing.
 
 ## What comes next
 
-1. The CAP file from the Java Card converter, for code size.
-2. Then, on a test card, through the project's bench process (loading and deleting are the bench's
-   and need the owner's approval each time): free memory, the time of one permutation, and of one
-   decapsulation.
+1. Whether the decapsulation runs in constant time on the card: many more runs of valid and
+   modified ciphertexts, and a look at where the 11 s outside Keccak goes.
 
 ## Credits
 
@@ -136,5 +199,7 @@ public domain (CC0) or Apache-2.0): Montgomery multiplication, Barrett reduction
 compression, written anew for Java Card's int subset. The test vectors are NIST's (ACVP-Server,
 public domain) and OpenSSL's. The SHAKE checks use Python's hashlib, and the SHA-3 checks the JDK.
 jCardSim is used for the desk runs. Package support on JCOP 4 cards is from JCAlgTest's results
-(`crocs-muni/jcalgtest_results`). The CAP file is built with Oracle's Java Card Development Kit
+(`crocs-muni/jcalgtest_results`), and the numeric algorithm ids were checked against JCAlgTest's
+constants table (`crocs-muni/JCAlgTest`). The P-256 domain parameters are secp256r1's (SEC 2,
+FIPS 186-4). The AES-CMAC checks use RFC 4493's example key, messages and MACs. The CAP file is built with Oracle's Java Card Development Kit
 Tools, under Oracle's licence; the kit is not part of this repository.

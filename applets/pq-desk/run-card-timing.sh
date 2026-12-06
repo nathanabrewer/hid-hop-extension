@@ -1,7 +1,7 @@
 #!/bin/sh
 # Times the post-quantum desk applet, on a card or in jCardSim:
-#   JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar ./run-card-timing.sh --sim vectors.txt [--reps k]
-#   JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar ./run-card-timing.sh --reader <part of the reader's name> vectors.txt [--reps k]
+#   JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar ./run-card-timing.sh --sim vectors.txt [--reps k] [--perm-reps k] [--skip-rsa]
+#   JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar ./run-card-timing.sh --reader <part of the reader's name> vectors.txt [--reps k] [--perm-reps k] [--skip-rsa]
 #   JCARDSIM_JAR=/path/to/jcardsim-2.2.2.jar ./run-card-timing.sh --list
 # vectors.txt comes from make-mlkem-vectors.py. On a card the applet must
 # already be installed; this program only selects it and sends its own

@@ -1,7 +1,7 @@
 # LMS signer on a Java Card: design note
 
-Status: revision 2, 2026-12-06, after security review of revision 1 (findings F1 to F12 folded
-in). Nothing below is built yet.
+Status: revision 3, 2026-12-06: security review of revision 1 (findings F1 to F12) folded in, and
+the bottom-tree index asked for in the review of revision 2. Nothing below is built yet.
 
 A capability test: can a JCOP 4 card (P71D321, Java Card 3.0.5) hold a stateful hash-based
 signature key, make it from its own random generator, keep the private part to itself and sign
@@ -92,7 +92,8 @@ twice.
   sites: the reset to 0 inside the key-generation transaction (3.5), and the increment in 0x73.
   The card build's conversion listing is checked for that.
 - **0x73**, in this order: refuses unless the key is ready; treats `next` outside 0 to 1,023 as
-  used up (0x6984); refuses unless `currentTree == next / 32`; refuses if a transaction is open
+  used up (0x6984); refuses unless `bottomTree == currentTree == next / 32`; refuses if a
+  transaction is open
   (`getTransactionDepth() != 0`); writes `next + 1`; reads it back and refuses on a mismatch;
   only then writes the session record in transient memory (the leaf, state BEGUN), draws the
   randomizer C from the generator (3.6), starts Q's hash with I, q, D_MESG and C, and answers. A
@@ -107,7 +108,8 @@ twice.
 - **0x74** adds message bytes to Q's hash (and to the P-256 signature when asked). Any exception
   in it sets the session to NONE before it leaves: the leaf is lost.
 - **0x75**, first, before it touches the digest: requires BEGUN and sets CONSUMED. Then requires
-  the persistent `next > q` and `currentTree == q / 32` (3.3), finishes Q, signs, checks the
+  the persistent `next > q` and `bottomTree == currentTree == q / 32` (3.3), finishes Q, signs,
+  checks the
   signature (3.4), makes the P-256 signature if asked, and only after all of that sets READABLE.
   Any exception, and any failed check, sets the session to NONE and wipes the signature buffer:
   the leaf is lost, with no retry. A second 0x75 for the same leaf finds CONSUMED, READABLE or
@@ -137,11 +139,18 @@ root be signed once, the signature stored. So:
   whose root is already signed. `currentTree` only ever goes up by one.
 - **0x71 ends any open signing session first** (the leaf reserved in it is lost), so a build can't
   overwrite nodes a pending signature needs.
-- The first step of bottom tree j draws SEED_j, I_j and C_j (the randomizer of the top key's
-  signature over tree j's root) from the generator into transient memory, then stores them, with
-  the progress reset, in one transaction. Every later step, and every step after a tear, builds
-  from the stored values, so the tree is the same tree however often a step is redone. A tear
-  before that transaction loses values nothing was computed from.
+- A persistent short **`bottomTree`** names the tree that the stored SEED_j, I_j and C_j, the
+  bottom node store and the bottom progress count belong to. It is -1 when they belong to no tree
+  (the key-generation transaction sets it so). For owed tree j, 0x71 does exactly one of:
+  - `bottomTree != j`: draws SEED_j, I_j and C_j (the randomizer of the top key's signature over
+    tree j's root) from the generator into transient memory, then in one transaction stores them,
+    sets the progress to 0 and sets `bottomTree = j`. A tear before or inside that transaction
+    loses values nothing was computed from, and the next step draws again.
+  - `bottomTree == j` and the progress is under 32: builds leaves from the stored values, so the
+    tree is the same tree however often a step is redone.
+  - `bottomTree == j` and the progress is 32: signs the root (below).
+  A finished tree j-1 therefore never passes for tree j: its `bottomTree` is j-1, so the next
+  step for tree j draws new values; it never signs.
 - Leaves and nodes are written one 32-byte node at a time with `Util.arrayCopy` (atomic), then the
   progress count.
 - When the tree is complete: the card signs tree j's public key with top leaf j and C_j, checks
@@ -149,7 +158,7 @@ root be signed once, the signature stored. So:
   `currentTree = j` (one atomic field). A top signature computed before a tear was never
   released (release needs the commit) and is computed again from the same stored values, so it
   comes out the same and is released once. After the commit it is never computed again.
-- 0x75 re-checks `currentTree == q / 32` before it signs.
+- 0x73 and 0x75 require `bottomTree == currentTree == q / 32` before they reserve or sign.
 
 ### 3.4 Every signature is checked on the card before it leaves
 
@@ -170,8 +179,8 @@ resistance, and no power, electromagnetic or fault-injection testing is in scope
 2. Makes the P-256 key pair (explicit secp256r1 parameters, as in `pq-desk`).
 3. Draws the top SEED (32 bytes) and I (16 bytes) from the generator into transient memory.
 4. In one transaction: copies SEED and I in with `Util.arrayCopy` (never the non-atomic copy, never
-   the generator straight into persistent memory), sets `next = 0`, `currentTree = -1`, both
-   tree-progress counts to 0, and the state to SEEDED. About 60 bytes; the build checks the card's
+   the generator straight into persistent memory), sets `next = 0`, `currentTree = -1`,
+   `bottomTree = -1`, both tree-progress counts to 0, and the state to SEEDED. About 60 bytes; the build checks the card's
    commit capacity (`getUnusedCommitCapacity`) first.
 
 Then 0x71 steps build the top tree and bottom tree 0 (3.3). The state turns READY only when both
@@ -239,7 +248,9 @@ resets the simulator:
    with a lower `next`.
 6. **Tear points in 0x71:** mid-node, between a node and the progress count, before and after
    the top signature, mid-store of it, before and after `currentTree`; the result is
-   byte-identical to an uninterrupted build.
+   byte-identical to an uninterrupted build. Also: right after the `currentTree = j-1` commit,
+   then 0x71 (it must draw new values for tree j, never sign); inside the draw transaction;
+   between the stored root signature and the `currentTree` commit (the same bytes again).
 7. **Boundaries:** reserve leaf 31, then 0x71, then 0x75 (refused: the session ended); 0x71 when
    no tree is owed; 0x71 at 1,024; all 1,024 signatures, then the 1,025th and later refused.
 8. **Sessions:** deselect and re-select, a second 0x73, and a select on a second logical channel,

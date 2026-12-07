@@ -342,6 +342,10 @@ def handler(cred):
     source = (t.ROOT / "tools/signing-console/server.py").read_text()
     check("no v2 route, and nothing of the v2 tag left in the server",
           code == 404 and "hidhop-session-v2" not in source and api.TAG == b"hidhop-session-v3")
+    # The v2 stand-in lives in tests/ only (test_flow.py, fake_stack.py).
+    code, _ = t.to_api("/fake/v2/finish", {"session_pub": pub.hex()})
+    check("the server has no /fake/ route, and nothing of the tests' v2 stand-in",
+          code == 404 and "/fake/" not in source and "v2_start" not in source and "v2_finish" not in source)
 
 
 def helper_session():

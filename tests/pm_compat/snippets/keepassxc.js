@@ -27,5 +27,5 @@
     Object.defineProperty(navigator, 'credentials', { value: passkeysCredentials });
     Object.defineProperty(PublicKeyCredential, 'isConditionalMediationAvailable', { value: async () => false });
     Object.defineProperty(PublicKeyCredential, 'isUserVerifyingPlatformAuthenticatorAvailable', { value: async () => true });
-  } catch (err) { console.log('Cannot override navigator.credentials: ', err); }
+  } catch (err) { console.log(`${NAME} simulation: navigator.credentials not replaced`, err); }
 })();

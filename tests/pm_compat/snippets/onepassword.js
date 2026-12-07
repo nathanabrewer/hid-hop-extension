@@ -18,7 +18,7 @@
     Object.defineProperty(navigator.credentials, kind, {
       configurable: false, enumerable: true,
       get() { return n; },
-      set(v) { console.warn(`Cannot overwrite navigator.credentials.${kind} method while 1Password is enabled`); },
+      set(v) { console.warn(`${NAME} simulation: navigator.credentials.${kind} stays hooked`); },
     });
   }
   for (const m of ['isConditionalMediationAvailable', 'isUserVerifyingPlatformAuthenticatorAvailable', 'getClientCapabilities']) {

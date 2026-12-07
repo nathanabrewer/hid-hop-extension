@@ -6,8 +6,11 @@
 
 A software authenticator stands in for the card. Everything else is real:
 the helper's HTTP API and session rules, and the signing console's API
-service (tools/signing-console/server.py), which verifies the FIDO2 sign-in
-and every RFC 9421 signature. The test plays the page, sending the same
+service (tools/signing-console/server.py), which verifies every RFC 9421
+signature. The console opens only protocol v3 sessions, which the helper
+can't, so the test plays the console's v2 sign-in start and finish itself
+(v2_start and v2_finish, with the same FIDO2 library checks) and hands the
+key to the console's trust_key. The test plays the page, sending the same
 requests and Origin headers a browser would.
 
     .venv/bin/python tests/test_flow.py
@@ -179,6 +182,39 @@ def activate_body(nonce, ttl, server_time, secret, cdj):
     return bytes([len(nonce)]) + nonce + struct.pack("<IQ", ttl, server_time) + secret + cdj
 
 
+# The console speaks session protocol v3 only: a session opens with the
+# stick's binding, which this helper (protocol v2, lab-only) can't make, so
+# the console refuses the helper's sign-ins (tests/console_v3_test.py checks
+# that). To go on testing the helper's session rules against the console's
+# RFC 9421 verifier, this test plays the console's v2 start and finish
+# itself, in this process: the challenge the helper computes, the same FIDO2
+# library checks of the sign-in, then the console's trust_key. Nothing in
+# server.py serves a v2 session; this stand-in exists only here.
+V2_PENDING = {}
+
+
+def v2_start(pub, ttl):
+    """What the console's start answered under v2: the options for a
+    sign-in whose challenge the helper's ACTIVATE accepts."""
+    sid = api.session_id(pub)
+    nonce, server_time = os.urandom(32), int(time.time())
+    challenge = helper.challenge(nonce, pub, ttl, server_time)
+    opts, state = api.rp.authenticate_begin(api.creds, user_verification="discouraged", challenge=challenge)
+    V2_PENDING[sid] = (state, pub, ttl)
+    return {"options": json.loads(json.dumps(dict(opts))), "server_nonce": nonce.hex(),
+            "server_time": server_time, "sid": sid}
+
+
+def v2_finish(pub, assertion):
+    """What the console's finish did under v2: the sign-in checked against
+    the stored challenge, then the key trusted."""
+    sid = api.session_id(pub)
+    state, pub, ttl = V2_PENDING.pop(sid)
+    api.rp.authenticate_complete(state, api.creds, api.AuthenticationResponse.from_dict(assertion))
+    ttl, token = api.trust_key(sid, pub, ttl, time.monotonic())
+    return {"ok": True, "sid": sid, "expires_in": ttl, "clock_token": token}
+
+
 def main():
     reader = FakeReader()
     clocks = Clocks()
@@ -197,12 +233,12 @@ def main():
         passed.append(what)
         print("  ✓", what)
 
-    # The shared vectors: the dongle, the helper, the console's server and
-    # its page must all compute these.
+    # The helper's v2 vectors. The console computes v3's (checked with the
+    # firmware's vectors in tests/console_v3_test.py), so the two differ.
     pub = bytes(range(0x40, 0x80))
     ok(helper.challenge(bytes(range(16)), pub, 900, 1767225600).hex() == CHALLENGE_VECTOR
-       and api.session_challenge(bytes(range(16)), pub, 900, 1767225600).hex() == CHALLENGE_VECTOR,
-       "helper and server compute the shared challenge vector")
+       and api.session_challenge(bytes(range(16)), pub, 900, 1767225600).hex() != CHALLENGE_VECTOR,
+       "the helper computes the v2 challenge vector; the console's challenge is not v2's")
     ok(helper.make_handle(bytes(range(0xa0, 0xb0)), bytes(range(0xb0, 0xc0))).hex() == HANDLE_VECTOR,
        "helper computes the shared handle vector")
 
@@ -215,15 +251,15 @@ def main():
     ok(code == 403, "a page origin that isn't allowed is refused")
 
     # Open a session: PREPARE -> start -> sign-in -> ACTIVATE -> finish ->
-    # the clock check.
+    # the clock check (start and finish by the v2 stand-in above).
     def open_session(ttl=900, clock_check=True):
         page = Page()
         st, r = sess(helper.OP_PREPARE)
         assert st == 0, st
         page.sid, pub = r[:8].hex(), r[8:72]
         assert page.sid == hashlib.sha256(pub).digest()[:8].hex(), "sid is derived from the key"
-        code, start = to_api("/api/session/start", {"session_pub": pub.hex(), "ttl": ttl})
-        assert code == 200 and start["sid"] == page.sid, start
+        start = v2_start(pub, ttl)
+        assert start["sid"] == page.sid, start
         code, a = to_helper("/webauthn/get", {"publicKey": start["options"]["publicKey"]})
         assert code == 200, a
         nonce = bytes.fromhex(start["server_nonce"])
@@ -233,7 +269,7 @@ def main():
         if st:
             return st, r, None, page, (nonce, cdj, ttl, start)
         page.handle = helper.make_handle(secret, r[4:20])
-        fin = to_api("/api/session/finish", {"session_pub": pub.hex(), "assertion": a})[1]
+        fin = v2_finish(pub, a)
         if clock_check:
             assert page.begin()[0] == 0
             st2, h = page.signed("/api/session/clock", b"{}", tag=fin["clock_token"])
@@ -403,7 +439,7 @@ def main():
     def try_activate(secret=None, server_time=None, nonce_len=32):
         st, r = sess(helper.OP_PREPARE)
         pub = r[8:72]
-        code, start = to_api("/api/session/start", {"session_pub": pub.hex(), "ttl": 900})
+        start = v2_start(pub, 900)
         code, a = to_helper("/webauthn/get", {"publicKey": start["options"]["publicKey"]})
         cdj = base64.urlsafe_b64decode(a["response"]["clientDataJSON"] + "==")
         n = bytes.fromhex(start["server_nonce"])[:nonce_len]
@@ -426,7 +462,7 @@ def main():
     session.draws.source = real
     st, r = sess(helper.OP_PREPARE)
     pub = r[8:72]
-    code, start = to_api("/api/session/start", {"session_pub": pub.hex(), "ttl": 900})
+    start = v2_start(pub, 900)
     code, a = to_helper("/webauthn/get", {"publicKey": start["options"]["publicKey"]})
     cdj = base64.urlsafe_b64decode(a["response"]["clientDataJSON"] + "==")
     session.draws.source = lambda n: (_ for _ in ()).throw(OSError("no generator"))
@@ -538,7 +574,7 @@ def main():
     ok(not session.active, "after a sleep with no message: the watcher ends the session")
     # A sign-in made before a sleep doesn't open a session after it.
     st, r = sess(helper.OP_PREPARE)
-    code, start = to_api("/api/session/start", {"session_pub": r[8:72].hex(), "ttl": 900})
+    start = v2_start(r[8:72], 900)
     code, a = to_helper("/webauthn/get", {"publicKey": start["options"]["publicKey"]})
     clocks.wall_skew += 3600
     cdj = base64.urlsafe_b64decode(a["response"]["clientDataJSON"] + "==")

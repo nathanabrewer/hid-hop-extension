@@ -54,6 +54,7 @@
 <main class="viz-root">
   <h1>Cryptnox signing console</h1>
   <p class="sub">A web app whose every API call is signed while the Cryptnox card is on the reader. One FIDO2 sign-in with the card opens the session; after that the local helper signs each request with its own nonce, and a time it counts from the server's clock (RFC 9421), and the API service checks it. Lifting the card off the reader ends the session.</p>
+  <p class="sub">This console now opens a session only with the stick's binding of the session key to the sign-in (session protocol v3). The helper and this page's own signer speak v2 and can't make that binding, so the console refuses their sign-ins, as it should. Nothing about v3 has been seen working on a stick yet.</p>
 
   <div class="grid">
     <div>
@@ -162,6 +163,10 @@ const HANDLE_LEN = 16;
 const SESSION_TAG = new TextEncoder().encode('hidhop-session-v2');
 const HANDLE_TAG = new TextEncoder().encode('hidhop-session-v2-handle');
 const STICK_HALF_TAG = new TextEncoder().encode('hidhop-session-v2-stick');
+// The console speaks session protocol v3 (its challenge, and the stick's
+// binding of the session key to the sign-in); both signers here speak v2.
+const V3_ONLY = 'The console speaks session protocol v3: its challenge, and the stick\'s binding of the session key '
+  + 'to the sign-in. The helper and this page\'s signer speak v2 and can\'t make that binding, so the sign-in is refused, as it should be.';
 // Categorical slots 1-4 in fixed order (validated, dark): digest, begin, sign, server.
 const STAGES = [['digest','--s1'], ['begin','--s2'], ['sign','--s3'], ['server','--s4']];
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -518,7 +523,8 @@ $('bOpen').onclick = async () => {
     body.set(cdj, 13 + HANDLE_LEN + nonce.length);
     [st, r] = await card.call(0x02, body);                     // ACTIVATE
     body.fill(0);
-    if (st) { secret.fill(0); throw new Error(signer() + ' refused to activate: ' + ERR[st]); }
+    // Against this console the signer refuses here: the challenge is v3's.
+    if (st) { secret.fill(0); throw new Error(signer() + ' refused to activate: ' + ERR[st] + (st === 3 ? '. ' + V3_ONLY : '')); }
     const handle = await makeHandle(secret, r.slice(4, 4 + HANDLE_LEN));
     secret.fill(0);
     const origin = new TextDecoder().decode(r.slice(4 + HANDLE_LEN));
@@ -528,7 +534,9 @@ $('bOpen').onclick = async () => {
     issued = null;
     showSession();
     const fin = await (await fetch('/api/session/finish', { method: 'POST', body: JSON.stringify({ session_pub: pub, assertion: a }) })).json();
-    if (!fin.ok) throw new Error(fin.error || 'server refused the sign-in');
+    // The console needs the stick's binding (protocol v3), which neither
+    // signer here can make: a finish from this page is refused.
+    if (!fin.ok) throw new Error((fin.error || 'server refused the sign-in') + '. ' + V3_ONLY);
     // The clock check: the server takes the session's clock offset from this
     // first request, signed with its token as the tag, and must have it
     // within 5 s of the token.

@@ -10,7 +10,16 @@ so the page can be tried in a browser without hardware.
 
 POST /fake/remove and /fake/place on the helper port simulate lifting the
 card off the reader and putting it back.
+
+The console opens only protocol v3 sessions, which need the stick's binding;
+the helper and the page's own signer can't make one, so the console refuses
+their sign-ins (tests/console_v3_test.py). For the page's other checks, the
+browser test sends the page's start and finish to POST /fake/v2/start and
+/fake/v2/finish on the console port instead: the stand-in for the removed v2
+sign-in in tests/test_flow.py (v2_start, v2_finish). It exists only in this
+test stack; the console's own /api/session/finish always requires v3.
 """
+import json
 import os
 import threading
 import time
@@ -41,8 +50,25 @@ def main():
                 return self.send(200, {"card": True})
             return super().do_POST()
 
+    class Console(t.api.Handler):
+        def do_POST(self):
+            if self.path not in ("/fake/v2/start", "/fake/v2/finish"):
+                return super().do_POST()
+            if not self.host_ok():
+                return
+            if self.headers.get("Origin") not in (None, t.ORIGIN):
+                return self.send(403, {"error": "only the console's own page may post here"})
+            try:
+                req = json.loads(self.body())
+                pub = bytes.fromhex(req["session_pub"])
+                if self.path == "/fake/v2/start":
+                    return self.send(200, t.v2_start(pub, int(req["ttl"])))
+                return self.send(200, t.v2_finish(pub, req["assertion"]))
+            except Exception as e:  # test stack: report, don't crash
+                return self.send(400, {"error": f"{type(e).__name__}: {e}"})
+
     t.api.HELPER_PORT = t.HELPER_PORT   # the console writes this into the page
-    for srv in (*t.api.bind_loopback(t.API_PORT, t.api.Handler), *t.helper.bind_loopback(t.HELPER_PORT, Helper)):
+    for srv in (*t.api.bind_loopback(t.API_PORT, Console), *t.helper.bind_loopback(t.HELPER_PORT, Helper)):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     print(f"console {t.ORIGIN}/ (helper {t.HELPER})", flush=True)
     while True:

@@ -1,15 +1,21 @@
 # Signing sessions on the card path: protocol v2
 
-Status: experiment. The helper (`helper/cryptnox_helper.py`, `/sess`) and the
-signing console (`tools/signing-console/`) speak protocol v2, checked against a
-software card (`tests/test_flow.py`). Protocol v1 opened a session with a real
-Cryptnox card in Chrome on 2026-11-09; v2 has not run on a real card yet.
+Status: experiment, lab only. The helper (`helper/cryptnox_helper.py`,
+`/sess`) and the signing console's page signer speak protocol v2, checked
+against a software card (`tests/test_flow.py`). The console's server
+(`tools/signing-console/server.py`) speaks protocol v3, the dongle's fix for
+the first limit in section 6: it opens a session only with the stick's
+binding, which v2 can't make, so it refuses every session the helper or the
+page signer starts (`tests/console_v3_test.py`). The v2 tests reach the
+console's request verifier through a stand-in for the removed v2 sign-in that
+exists only in the tests. Protocol v1 opened a session with a real Cryptnox
+card in Chrome on 2026-11-09; v2 has not run on a real card yet, and v3 has
+not been seen working on a stick.
 
-This is the HID-HOP dongle's signing-session protocol, byte for byte, so the
-console only swaps its transport. The dongle's own design, with its log, its
-transports and what its hardware adds, is `docs/continuous-signing-design.md`
-in the `hid-hop-firmware` repository; this note keeps to what the card path
-does.
+Protocol v2 was the HID-HOP dongle's signing-session protocol, byte for byte.
+The dongle has moved to v3; its design, with its log, its transports and what
+its hardware adds, is `docs/continuous-signing-design.md` in the
+`hid-hop-firmware` repository. This note keeps to what the card path does.
 
 ## 1. Goal
 
@@ -19,6 +25,9 @@ that each request was signed in that session, in order, while the sign-in was
 valid. A stolen cookie or bearer token is useless on its own.
 
 ## 2. Flow
+
+The v2 flow, as the helper and the page signer run it. The console's finish
+now also requires the stick's binding (section 5), so this flow ends there.
 
 ```
 page                        helper (/sess)                      server
@@ -157,12 +166,23 @@ page_secret a0..af and half b0..bf give the handle
 
 ## 5. What the server does
 
+- **Protocol v3 only.** The challenge is SHA-256("hidhop-session-v3" ||
+  server_nonce || session_pub || ttl u32 BE || server_time u64 BE), and the
+  finish must carry the stick's binding: 64 bytes, r‖s, an ES256 signature
+  on P-256 by the passkey that made the sign-in (the credential the FIDO2
+  check returned, matched by its id), over "hidhop-session-bind-v3"
+  zero-padded to 37 bytes, the RP ID hash, the client data hash, the server
+  nonce with its length, ttl, server_time and SHA-256(session_pub). The
+  started sign-in is spent before anything in the finish is read, so every
+  refusal leaves nothing behind. There is no v2 route. The vectors are the
+  firmware's (`tests/signing/verifier_test.py` there; `tests/console_v3_test.py`
+  here).
 - `start` returns `server_nonce` and `server_time` (its own clock, whole
   seconds) and remembers both with the key and ttl. The session id is the
   server's own, derived from the key.
 - After the sign-in: verifies the assertion and recomputes the challenge from
-  what it stored, within 120 seconds of the start; then trusts the key for
-  at most 8 hours and hands out a clock token.
+  what it stored, within 120 seconds of the start, then the binding; then
+  trusts the key for at most 8 hours and hands out a clock token.
 - The clock check: the session's first signed request must carry
   `tag="<clock_token>"` and arrive within 5 seconds of the token. The offset
   between the session's clock and the server's is taken from it. Before it,
@@ -188,20 +208,20 @@ page_secret a0..af and half b0..bf give the handle
 
 ## 6. Limits to state plainly
 
-- **Nothing proves where the session key was made.** The server takes
-  `session_pub` from the page and binds the sign-in's challenge to it, but
-  nothing shows that the stick or the helper made that key. A script running
-  in the origin when the session starts can send its own P-256 key instead:
-  the one press then vouches for that key, which signs from anywhere, with no
-  stick or card, for up to 8 hours. The helper's checks at ACTIVATE do not
-  stop this, because such a script never needs the helper's session key. The
-  fix being designed is a binding signature: at ACTIVATE the stick signs,
-  with the FIDO2 credential's key, a domain-separated message over the
-  session key it made, and the server checks it before trusting the key. The
-  card's FIDO2 applet signs only standard assertions, so the card path has
-  no such binding yet. Until the fix is reviewed and seen on hardware,
-  sessions are for the lab only, and the sign-in vouches only for the key
-  the page sent, not for where it was made.
+- **Under v2, nothing proves where the session key was made.** The server
+  takes `session_pub` from the page and binds the sign-in's challenge to it,
+  but nothing shows that the stick or the helper made that key. A script
+  running in the origin when the session starts can send its own P-256 key
+  instead: the one press then vouches for that key, which signs from
+  anywhere, with no stick or card, for up to 8 hours. The helper's checks at
+  ACTIVATE do not stop this, because such a script never needs the helper's
+  session key. Protocol v3 is the fix: at ACTIVATE the stick signs, with the
+  passkey's key, a domain-separated message over the session key it made,
+  and the server checks it before trusting the key. The console now requires
+  it (section 5). The card's FIDO2 applet signs only standard assertions, so
+  the card path can't make a binding and the console refuses its sessions.
+  The binding is built and tested on a computer, not yet seen on a stick;
+  until it is, sessions are for the lab only.
 - **On the card path the helper is the signer.** The session key lives in the
   helper process, not on the card, and the session's clock is this computer's.
   The card proves who opened the session and that it is still on the reader.

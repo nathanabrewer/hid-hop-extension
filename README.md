@@ -150,7 +150,7 @@ type it. It never holds a password and never fills a page.
 | `tests/` | the tests below |
 | `applets/pq-desk/` | desk prototype measuring post-quantum building blocks as Java Card applet code: Keccak, ML-KEM-512 decapsulation (test keys only, not loaded onto cards); its own README |
 | `docs/` | what the Cryptnox card can do, FIDO2 on a blank Java Card, the virtual-HID research, how password managers hook WebAuthn, and the [research](docs/card-research.md) the project started from |
-| `reference/` | the signing-session protocol v2 on the card path; `signature_input.py`, the strict Signature-Input reader the signing console's server uses (the dongle's own design and demo are in `hid-hop-firmware`) |
+| `reference/` | the signing-session protocol v2 on the card path, and why the signing console (protocol v3) refuses its sessions; `signature_input.py`, the strict Signature-Input reader the signing console's server uses (the dongle's own design and demo are in `hid-hop-firmware`) |
 
 ## Development
 
@@ -160,6 +160,7 @@ swift run hidhop-host --status                # which reader and card this Mac s
 
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python tests/test_flow.py           # the localhost helper's session rules (protocol v2), software card (free ports)
+.venv/bin/python tests/console_v3_test.py     # the signing console's protocol v3: binding required, shared vectors, the helper refused
 .venv/bin/python tests/signature_params_test.py   # signature parameters and base rules, as the signers read them
 (cd tests && ../.venv/bin/python loopback_binding_test.py)   # helper and console hold 127.0.0.1 and ::1, answer only to localhost
 .venv/bin/python tests/dongle_link_test.py    # the relay accepts one line shape and nothing else
@@ -177,7 +178,7 @@ python3 -m venv /tmp/hidhop-pw && /tmp/hidhop-pw/bin/pip install playwright pyse
 /tmp/hidhop-pw/bin/python tests/ext_browser_test.py "$PWD"     # register, sign in, password managers
 /tmp/hidhop-pw/bin/python tests/card_rules_browser_test.py "$PWD"   # the rules applied before the card is used
 .venv/bin/python tests/fake_stack.py &                 # the signing console and its helper, software card (18766/18767)
-/tmp/hidhop-pw/bin/python tests/console_browser_mode_test.py  # the console page in both modes, protocol v2
+/tmp/hidhop-pw/bin/python tests/console_browser_mode_test.py  # the console page in both modes: refused by v3, then v2 via a test stand-in
 ```
 
 A program the browser starts can't read `~/Documents`, `~/Desktop` or

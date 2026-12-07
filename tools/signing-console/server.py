@@ -17,9 +17,17 @@ taken. The page stays at localhost because a WebAuthn RP ID cannot be an IP
 address. Every request must name localhost and the port in its Host header,
 and a POST from another page origin is refused.
 Every /api/* call except the sign-in endpoints must carry an RFC 9421
-signature made with the session key (signing-session protocol v2, see
-reference/continuous-signing-design.md). Each response reports the checks
-the server ran, and how long verification took (Server-Timing).
+signature made with the session key (signing-session protocol v3, see
+reference/continuous-signing-design.md). A session key is trusted only with
+its binding: a signature, by the passkey that made the sign-in, over a
+message naming that key. Without one, a script in the page could have sent
+a key of its own. There is no session without a binding and no older
+protocol to fall back to. Only the stick makes a binding, with the passkey's
+own key: the card behind the extension's helper signs only standard
+assertions, and the page signer has no passkey key, so this server refuses
+their sessions. That refusal is intended. Each response
+reports the checks the server ran, and how long verification took
+(Server-Timing).
 
     python server.py            # needs: fido2, cryptography
     CONSOLE_PORT=8768 python server.py   # another port; start the helper with
@@ -45,6 +53,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+from fido2.cose import ES256
 from fido2.server import Fido2Server
 from fido2.webauthn import (AuthenticationResponse, PublicKeyCredentialRpEntity,
                             PublicKeyCredentialUserEntity, RegistrationResponse)
@@ -61,7 +70,10 @@ RP_ID = urlparse(ORIGIN).hostname
 HELPER_PORT = int(os.environ.get("CONSOLE_HELPER_PORT", "8767"))
 if not 0 < HELPER_PORT < 65536:
     raise SystemExit("CONSOLE_HELPER_PORT must be a TCP port")
-TAG = b"hidhop-session-v2"
+TAG = b"hidhop-session-v3"
+BIND_TAG = b"hidhop-session-bind-v3"
+BIND_TAG_LEN = 37          # the tag, zero-padded (see binding_message)
+BINDING_LEN = 64           # ES256 r || s
 MAX_AGE_S = 300            # a signature is accepted at most this long after its created
 MAX_AHEAD_S = 5            # created may be ahead of this server's clock by this much at most
 TTL_CAP_S = 8 * 3600       # the longest session the stick and the helpers open
@@ -122,12 +134,46 @@ def effective_ttl(ttl):
 
 
 def session_challenge(server_nonce, session_pub, ttl, server_time):
-    """The challenge the sign-in must carry (protocol v2): SHA-256 of the tag,
+    """The challenge the sign-in must carry (protocol v3): SHA-256 of the tag,
     the nonce, the session key (x || y), ttl as 4 bytes and this server's
     time as 8 bytes, both big-endian. The signer counts every `created` from
     that time, so the host has no say in the session's clock."""
     return hashlib.sha256(TAG + server_nonce + session_pub + ttl.to_bytes(4, "big")
                           + server_time.to_bytes(8, "big")).digest()
+
+
+def binding_message(rp_id_hash, client_data_hash, server_nonce, session_pub, ttl, server_time):
+    """What the stick signs at ACTIVATE with the key of the credential that
+    made the sign-in (protocol v3): the tag zero-padded to 37 bytes, the RP
+    ID hash, the client data hash, the nonce's length and the nonce, ttl (as
+    the page sent it) as 4 bytes and the server's time as 8 bytes, both
+    big-endian, and last SHA-256 of the session key (x || y). Built here
+    only from this server's own values."""
+    if len(server_nonce) > 64:
+        raise ValueError("a server nonce is at most 64 bytes")
+    return (BIND_TAG.ljust(BIND_TAG_LEN, b"\0") + rp_id_hash + client_data_hash
+            + bytes([len(server_nonce)]) + server_nonce + ttl.to_bytes(4, "big")
+            + server_time.to_bytes(8, "big") + hashlib.sha256(session_pub).digest())
+
+
+def check_binding(cred, binding, p, client_data_hash):
+    """The binding must be a signature by `cred`, the credential whose
+    assertion was just verified (never another credential of the same
+    person), over the message built from what this server stored when the
+    sign-in started. Only ES256 on P-256 is accepted, as the stick makes."""
+    if not isinstance(binding, (bytes, bytearray)) or len(binding) != BINDING_LEN:
+        raise ValueError("the session's binding is missing or not 64 bytes")
+    key = cred.public_key
+    if not isinstance(key, ES256) or key.get(-1) != 1:
+        raise ValueError("the credential is not ES256 on P-256")
+    msg = binding_message(hashlib.sha256(RP_ID.encode()).digest(), client_data_hash,
+                          p["nonce"], p["pub"], p["ttl"], p["server_time"])
+    der = encode_dss_signature(int.from_bytes(binding[:32], "big"),
+                               int.from_bytes(binding[32:], "big"))
+    try:
+        key.verify(msg, der)
+    except InvalidSignature:
+        raise ValueError("the binding does not verify: the stick did not make this session key")
 
 
 def forget_stale(now=None, wall=None):
@@ -192,11 +238,16 @@ def start_session(pub, ttl, now=None, wall=None):
     return sid, nonce, server_time, opts
 
 
-def activate_session(sid, response, now=None):
-    """The sign-in for a started session came back: check it within
-    PENDING_AGE_S of the start and against the challenge stored then (the
-    FIDO2 library compares the client data's challenge with it, so a v1
-    challenge or another time is refused), then trust the key. Returns the
+def activate_session(sid, assertion, binding, now=None):
+    """The sign-in for a started session came back with the stick's binding.
+    The started sign-in is spent first, before anything in the request is
+    read, so every refusal (a malformed assertion or binding included) leaves
+    nothing behind. Then the sign-in is checked within PENDING_AGE_S of the
+    start and against the challenge stored then (the FIDO2 library compares
+    the client data's challenge with it, so an older challenge or another
+    time is refused), then the binding under the credential that made the
+    sign-in, and only then is the key trusted. `assertion` is the
+    credential's JSON as the page sent it; `binding` is hex. Returns the
     session's lifetime in seconds and the token for its clock check."""
     with lock:
         p = pending.pop(sid, None)
@@ -205,10 +256,29 @@ def activate_session(sid, response, now=None):
     now = time.monotonic() if now is None else now
     if now - p["started"] > PENDING_AGE_S:
         raise ValueError(f"the sign-in took more than {PENDING_AGE_S} s; start again")
-    rp.authenticate_complete(p["state"], creds, response)
+    if not isinstance(binding, str) or len(binding) != 2 * BINDING_LEN:
+        raise ValueError("the stick's binding (64 bytes, hex) is required")
+    binding = bytes.fromhex(binding)
+    response = AuthenticationResponse.from_dict(assertion)
+    cred = rp.authenticate_complete(p["state"], creds, response)
+    # The library returns the credential whose id is the response's rawId;
+    # match it here as well, so the binding is checked under that key and no
+    # other whatever the library does.
+    matched = [c for c in creds if c.credential_id == response.raw_id]
+    if len(matched) != 1 or matched[0] is not cred:
+        raise ValueError("the sign-in's credential is not the one registered under its id")
+    check_binding(cred, binding, p, response.response.client_data.hash)
+    return trust_key(sid, p["pub"], p["ttl"], now)
+
+
+def trust_key(sid, pub, ttl, now):
+    """Trust a session key whose sign-in and binding have been checked (only
+    activate_session calls it; no request reaches it otherwise), from `now`.
+    Returns the session's lifetime in seconds and the token for its clock
+    check."""
     accepted = now
-    key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + p["pub"])
-    ttl = effective_ttl(p["ttl"])
+    key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + pub)
+    ttl = effective_ttl(ttl)
     # created is server_time plus the signer's clock since ACTIVATE. How far
     # that runs behind this server's clock depends on when the page sent
     # ACTIVATE, which this server cannot see: measuring it from when the
@@ -479,12 +549,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/session/finish":
                 req = json.loads(body)
                 sid = session_id(bytes.fromhex(req["session_pub"]))
-                response = AuthenticationResponse.from_dict(req["assertion"])
+                # Everything else in the request is read inside
+                # activate_session, after the started sign-in is spent.
                 try:
-                    ttl, token = activate_session(sid, response)
+                    ttl, token = activate_session(sid, req.get("assertion"), req.get("binding"))
                 except InUse as e:
                     return self.send(409, {"error": str(e)})
-                note(f"session {sid}: sign-in verified; key trusted for {ttl} s once its "
+                note(f"session {sid}: sign-in and binding verified; key trusted for {ttl} s once its "
                      f"clock check arrives within {CLOCK_CHECK_S} s "
                      f"(forgotten after {IDLE_S} s without a request)", "ok")
                 return self.send(200, {"ok": True, "sid": sid, "expires_in": ttl,

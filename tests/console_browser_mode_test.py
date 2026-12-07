@@ -1,7 +1,15 @@
 # Copyright 2026 The HID-HOP authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The signing console's page, in both modes, on protocol v2.
+"""The signing console's page, in both modes.
+
+The console opens only session protocol v3, which needs the stick's binding;
+both of the page's signers speak v2 and can't make one. So each mode first
+checks that the console refuses the page's sign-in and the signer lets its
+session go. For the page's other checks, the page's session start and finish
+then go to the test stack's v2 stand-in (POST /fake/v2/start and
+/fake/v2/finish, tests/fake_stack.py), never to a v2 route of the console's
+own, which has none.
 
 Browser mode ("tap to get a session"): a CDP virtual NFC authenticator plays
 the card and the page's own signer holds the session. Helper mode: the
@@ -16,6 +24,7 @@ helper with a software card on 18767):
 import json
 import sys
 import time
+import urllib.error
 import urllib.request
 
 from playwright.sync_api import sync_playwright
@@ -39,6 +48,30 @@ def server_sessions(pg):
     return pg.evaluate("fetch('/api/status').then(r => r.json())")["sessions"]
 
 
+def helper_status():
+    return json.loads(urllib.request.urlopen(urllib.request.Request(HELPER + "/status", headers={"Origin": CONSOLE})).read())
+
+
+def signer_gone(pg, mode):
+    """The page holds no session, and neither does its signer."""
+    gone = pg.evaluate("session === null && (mode === 'browser' ? !browserCard.active : true)")
+    return gone and (helper_status().get("session") is False if mode == "helper" else True)
+
+
+def stand_in(step):
+    """A route that answers the page's session start or finish from the test
+    stack's v2 stand-in."""
+    def handle(route):
+        req = urllib.request.Request(f"{CONSOLE}/fake/v2/{step}", data=route.request.post_data_buffer or b"", method="POST")
+        try:
+            with urllib.request.urlopen(req) as r:
+                status, body = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, body = e.code, e.read()
+        route.fulfill(status=status, content_type="application/json", body=body)
+    return handle
+
+
 def run(ctx, mode):
     print(f"== {mode} mode")
     pg = guard(ctx, ctx.new_page(), transport="nfc", hasUserVerification=False, isUserVerified=False)
@@ -51,14 +84,22 @@ def run(ctx, mode):
 
     def click(sel, wait=0.8):
         pg.click(sel)
-        time.sleep(wait)
+        pg.wait_for_timeout(wait * 1000)   # not time.sleep: route handlers run while Playwright waits
 
     click("#bRegister")
     check(f"{mode}: passkey registered", latest(pg)[1] == "OK", latest(pg))
     before = server_sessions(pg)
     click("#bOpen", 1.5)
     title, pill, note = latest(pg)
-    check(f"{mode}: sign-in opens a session and the server checks its clock",
+    check(f"{mode}: against the v3 console the {mode} signer refuses to activate; no session on either side",
+          pill == "FAILED" and "refused to activate: not authorized" in note and "protocol v3" in note
+          and server_sessions(pg) == before and signer_gone(pg, mode), (title, pill, note))
+    # From here the page's start and finish go to the v2 stand-in.
+    pg.route("**/api/session/start", stand_in("start"))
+    pg.route("**/api/session/finish", stand_in("finish"))
+    click("#bOpen", 1.5)
+    title, pill, note = latest(pg)
+    check(f"{mode}: with the v2 stand-in, sign-in opens a session and the server checks its clock",
           title == "Session opened" and pill == "OK" and "checked its clock" in note, (title, pill, note))
     check(f"{mode}: the server holds one more session", server_sessions(pg) == before + 1)
     for r in ("balance", "transfer", "echo"):
@@ -71,7 +112,7 @@ def run(ctx, mode):
     check(f"{mode}: the signer refuses a nonce the page picked", latest(pg)[1] == "OK", latest(pg))
     # Quiet for longer than the 5 s the signer keeps issued values: the page
     # asks again (BEGIN) and the request goes through.
-    time.sleep(5.5)
+    pg.wait_for_timeout(5500)
     click("[data-req=transfer]")
     check(f"{mode}: after 5 s quiet the next request still goes through",
           latest(pg)[1].startswith("ACCEPTED 200"), latest(pg))
@@ -93,16 +134,13 @@ def run(ctx, mode):
     # A sign-in the server refuses after the signer opened its session: the
     # page lets the session go on the signer too (CLOSE) and overwrites its
     # copy of the handle.
-    pg.route("**/api/session/finish", lambda route: route.fulfill(
-        status=200, content_type="application/json", body='{"ok": false, "error": "refused for the test"}'))
-    pg.click("#bOpen")
-    pg.wait_for_timeout(1500)     # not time.sleep: the route's handler runs while Playwright waits
-    pg.unroute("**/api/session/finish")
+    def refuse(route):
+        route.fulfill(status=200, content_type="application/json", body='{"ok": false, "error": "refused for the test"}')
+    pg.route("**/api/session/finish", refuse)     # the latest route runs first
+    click("#bOpen", 1.5)
+    pg.unroute("**/api/session/finish", refuse)
     title, pill, note = latest(pg)
-    gone = pg.evaluate("session === null && (mode === 'browser' ? !browserCard.active : true)")
-    if mode == "helper":
-        st = json.loads(urllib.request.urlopen(urllib.request.Request(HELPER + "/status", headers={"Origin": CONSOLE})).read())
-        gone = gone and st.get("session") is False
+    gone = signer_gone(pg, mode)
     check(f"{mode}: a sign-in the server refuses: the page and the {mode if mode == 'helper' else 'page signer'} let the session go",
           pill == "FAILED" and "refused for the test" in note and gone, (title, pill, note, gone))
     if mode == "helper":
@@ -110,18 +148,18 @@ def run(ctx, mode):
         # rather than leaving the old session to PREPARE.
         click("#bOpen", 1.5)
         click("#bOpen", 1.5)
-        st = json.loads(urllib.request.urlopen(urllib.request.Request(HELPER + "/status", headers={"Origin": CONSOLE})).read())
+        st = helper_status()
         ends = [e["msg"] for e in st["events"] if e["msg"].startswith("session ended")]
         check("helper: a new sign-in CLOSEs the open session first", ends and ends[-1] == "session ended: closed by the page"
               and st.get("session") is True, (ends, st.get("session")))
         urllib.request.urlopen(urllib.request.Request(HELPER + "/fake/remove", data=b"{}", method="POST",
                                                       headers={"Origin": CONSOLE}))
-        time.sleep(1.5)
+        pg.wait_for_timeout(1500)
         title, pill, note = latest(pg)
         check("helper: lifting the card ends the session in the page", title == "Session ended", (title, pill, note))
         urllib.request.urlopen(urllib.request.Request(HELPER + "/fake/place", data=b"{}", method="POST",
                                                       headers={"Origin": CONSOLE}))
-        st = json.loads(urllib.request.urlopen(urllib.request.Request(HELPER + "/status", headers={"Origin": CONSOLE})).read())
+        st = helper_status()
         check("helper: /status says only whether a session is open", st.get("session") is False, st)
     pg.screenshot(path=f"/tmp/console-{mode}-mode.png")
     check(f"{mode}: no page errors", not errs, errs)
@@ -133,16 +171,17 @@ with sync_playwright() as p:
     ctx = b.new_context(viewport={"width": 1280, "height": 1300})
     self_check(ctx, None, CONSOLE + "/")
     pg = run(ctx, "browser")
-    # The shared vectors, computed by the page's own code.
+    # The v2 vectors (the helper's, in tests/test_flow.py), computed by the
+    # page's own signer.
     got = pg.evaluate("""async () => {
         const nonce = Uint8Array.from({length: 16}, (_, i) => i), pub = Uint8Array.from({length: 64}, (_, i) => 0x40 + i);
         const be = new Uint8Array(12); new DataView(be.buffer).setUint32(0, 900); new DataView(be.buffer).setBigUint64(4, 1767225600n);
         return [hex(await sha256(cat(SESSION_TAG, nonce, pub, be))),
                 hex(await makeHandle(Uint8Array.from({length: 16}, (_, i) => 0xa0 + i), Uint8Array.from({length: 16}, (_, i) => 0xb0 + i)))];
     }""")
-    check("page: computes the shared challenge vector",
+    check("page: computes the v2 challenge vector",
           got[0] == "47d5db0c44bf2d0843db295047525ccf2d42c46c262680b60b94fba3c7f1dd81", got[0])
-    check("page: computes the shared handle vector", got[1] == "de4b9d57e7d0d006b5b40c5568a95364", got[1])
+    check("page: computes the v2 handle vector", got[1] == "de4b9d57e7d0d006b5b40c5568a95364", got[1])
 
     # The page signer's base rules: the helper's (check_base), case by case.
     cases = pg.evaluate("""() => {

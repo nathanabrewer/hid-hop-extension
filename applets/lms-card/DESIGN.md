@@ -311,6 +311,8 @@ through owner-run dialogs; the card left blank):
 - Refusals: a second 0x75, 0x71 when no tree is owed, 0x73 during a build. The 1,025th signature
   needs a full run (31 tree builds, roughly an hour and a half by the estimate): a later sitting
   if wanted.
+- (Built) The runner for this, and the sitting's plan against the security review's checklist,
+  are in `SITTING.md`; the runner itself is tested at the desk against the desk applet.
 
 ## 7. Not in scope, and limits
 

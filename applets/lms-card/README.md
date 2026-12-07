@@ -18,13 +18,14 @@ seen on a card yet.
 | Path | What |
 |---|---|
 | `src/` | the applet (`LmsApplet`): the only code in the card build |
-| `desk/` | desk-only subclasses for jCardSim: `LmsKatApplet` (RFC 8554 Test Case 2's parameters and values), `LmsDeskApplet` (the card's parameters, a repeatable generator, tear and fault points), `CanaryApplet` and `DeskCard` (the card's reset and rollback, which the simulator lacks) |
-| `host/` | `LmsVerify`, an HSS/LMS verifier written from RFC 8554, independent of the applet's code |
-| `test/` | `LmsVerifyTest` (the verifier on the RFC's cases), `LmsDeskTest` (the applet in jCardSim) |
+| `desk/` | desk-only subclasses for jCardSim: `LmsKatApplet` (RFC 8554 Test Case 2's parameters and values), `LmsDeskApplet` (the card's parameters, a repeatable generator, tear and fault points), `CanaryApplet` and `DeskCard` (the card's reset and rollback, which the simulator lacks), `SimTransport` (the card runner's way to the desk applet, with emulated card pulls) |
+| `host/` | `LmsVerify`, an HSS/LMS verifier written from RFC 8554, independent of the applet's code; `LmsCardRun`, the card sitting's runner, and its PC/SC transport |
+| `test/` | `LmsVerifyTest` (the verifier on the RFC's cases), `LmsDeskTest` (the applet in jCardSim), `LmsCardRunTest` (the runner's command guard) |
 | `test-bc/` | `BcCrossCheck`: Bouncy Castle's verifier beside this project's (compiled only when given the jar) |
 | `rfc8554-vectors.py` | reads RFC 8554's test cases from the RFC's text |
-| `run-desk-tests.sh` | runs all of the above |
+| `run-desk-tests.sh` | runs all of the above, and the runner against the desk applet |
 | `build-cap.sh`, `check-listing.sh` | the card build (`src/` only) and its listing checks |
+| `run-card.sh`, `SITTING.md` | the runner on a card on a PC/SC reader, and the sitting's plan |
 
 ## Commands
 
@@ -64,6 +65,9 @@ What the desk run covers (DESIGN.md section 6):
 - Over every run: no (tree, leaf) pair is released twice, each top leaf signs one bottom public key,
   `next` never goes down, and both verifiers accept every signature the applet released (and refuse
   tampered copies of each).
+- The card sitting's runner, against the desk applet: its command guard, a whole session (key,
+  signatures of six message lengths, the refusals, a pull after a draw step), and 15 emulated card
+  pulls in each of its five phases.
 
 What the simulator can't show, left to the card sitting:
 
@@ -99,9 +103,10 @@ a time and 0x76 answers up to 240. It has no extended length. On a smaller buffe
 (and its leaf stays used) and 0x76 fails, so nothing unsafe follows, but the sitting checks the
 size on the card and reader used.
 
-A card sitting follows DESIGN.md section 6: key generation and signing times, every signature
-checked by both verifiers, card pulls by hand during each kind of command, and the applet deleted
-afterwards so the card is left blank.
+A card sitting follows [SITTING.md](SITTING.md): key generation and signing times, every
+signature checked by both verifiers, card pulls by hand during each kind of command, the
+refusals, and the applet deleted afterwards so the card is left blank. `run-card.sh` drives it;
+it sends the applet's own commands and nothing that installs, deletes or locks anything.
 
 ## Credits
 

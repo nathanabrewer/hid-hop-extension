@@ -56,15 +56,16 @@ public final class BcCrossCheck {
             for (String line : Files.readAllLines(Path.of(file))) {
                 String[] f = line.trim().split(" ");
                 Map<String, byte[]> to = f[0].equals("pub") ? pub : f[0].equals("msg") ? msg : f[0].equals("sig") ? sig : null;
-                if (to != null && f.length == 3) {
-                    to.put(f[1], hex.parseHex(f[2]));
+                if (to != null && (f.length == 2 || f.length == 3)) {
+                    to.put(f[1], f.length == 3 ? hex.parseHex(f[2]) : new byte[0]);   // an empty message has no hex
                 }
             }
-            int accepted = 0, refusedAlike = 0, cases = 0;
+            int accepted = 0, refusedAlike = 0, cases = 0, missing = 0;
             boolean all = true, alike = true;
             for (String c : sig.keySet()) {
                 byte[] p = pub.get(c), m = msg.get(c), s = sig.get(c);
                 if (p == null || m == null) {
+                    missing++;
                     continue;
                 }
                 cases++;
@@ -84,7 +85,8 @@ public final class BcCrossCheck {
                 }
                 alike &= !LmsVerify.hssVerify(flip(p, p.length - 1), m, s) && !bc(flip(p, p.length - 1), m, s);
             }
-            check(file + ": both verifiers accept all " + cases + " signatures (" + accepted + ")", all && cases > 0);
+            check(file + ": both verifiers accept all " + cases + " signatures (" + accepted + ")"
+                    + (missing > 0 ? ", but " + missing + " have no key or message" : ""), all && cases > 0 && missing == 0);
             check(file + ": both refuse every tampered copy (" + refusedAlike + " signature changes, and changed messages and keys)",
                     alike);
         }

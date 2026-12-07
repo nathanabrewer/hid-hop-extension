@@ -10,13 +10,13 @@
   const proto = Object.getPrototypeOf(window.navigator.credentials) ?? window.navigator.credentials;
   for (const kind of ['get', 'create']) {
     const p = new Proxy(proto[kind], {
-      apply: async (original, thisArg, args) => {
-        const [options] = args;
+      apply: async (target, thisArg, argumentsList) => {
+        const [options] = argumentsList;
         if (options?.publicKey) {
           T.push(NAME);
           if (window.__pmAccept === NAME) return { id: NAME };
         }
-        return Reflect.apply(original, thisArg, [options]);       // status "useFallback"
+        return Reflect.apply(target, thisArg, [options]);          // declined: back to the browser
       },
     });
     Object.defineProperty(proto, kind, { value: p });
@@ -24,6 +24,8 @@
   // Dashlane also wraps PublicKeyCredential[Symbol.hasInstance] with an async
   // function, so `x instanceof PublicKeyCredential` is always truthy (a Promise).
   Object.defineProperty(PublicKeyCredential, Symbol.hasInstance, {
-    value: new Proxy(Function.prototype[Symbol.hasInstance], { apply: async (o, t, a) => Reflect.apply(o, t, a) }),
+    value: new Proxy(Function.prototype[Symbol.hasInstance], {
+      apply: async (target, thisArg, argumentsList) => Reflect.apply(target, thisArg, argumentsList),
+    }),
   });
 })();

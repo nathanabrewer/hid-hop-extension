@@ -4,21 +4,24 @@
 (() => {
   const NAME = 'enpass', T = (window.__pmTrace ||= []);
   if (!('credentials' in navigator)) return;
-  const fb = {
+  const kept = {
     create: CredentialsContainer.prototype.create.bind(navigator.credentials),
     get: CredentialsContainer.prototype.get.bind(navigator.credentials),
   };
   for (const kind of ['create', 'get']) {
-    CredentialsContainer.prototype[kind] = function (o) {
-      return new Promise((res, rej) => {
-        if (!o?.publicKey) return void fb[kind](o).then(res, rej);
+    CredentialsContainer.prototype[kind] = function (options) {
+      return new Promise((resolve, reject) => {
+        if (!options?.publicKey) return void kept[kind](options).then(resolve, reject);
         T.push(NAME);
-        if (window.__pmAccept === NAME) return res({ id: NAME });
-        fb[kind](o).then(res, rej);                                 // user picked "use another device"
+        if (window.__pmAccept === NAME) return resolve({ id: NAME });
+        kept[kind](options).then(resolve, reject);                   // the person chose another device
       });
     };
   }
-  const uv = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable;
-  PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async (...a) => (await enpassPasskeysEnabled()) || uv.apply(PublicKeyCredential, a);
-  async function enpassPasskeysEnabled() { return true; }
+  // isUVPAA answers true while the simulated extension handles passkeys,
+  // otherwise it asks the browser's own.
+  const browserUvpaa = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable;
+  PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable =
+    async (...args) => (await handlesPasskeys()) || browserUvpaa.apply(PublicKeyCredential, args);
+  async function handlesPasskeys() { return true; }
 })();

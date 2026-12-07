@@ -22,18 +22,18 @@ likely for every MAIN-world document_start script (inferred).
 
 | Extension (version) | Intercepts passkeys in page? | How it gets in / when | What it hooks | How it falls back to the browser | Current inject.js | With proposed fix |
 |---|---|---|---|---|---|---|
-| 1Password (8.12.44) | Yes | static MAIN content script, document_start, all_frames | **Non-configurable accessors** for `create`/`get` on the container *instance*, plus `PublicKeyCredential.isConditionalMediationAvailable`/`isUserVerifyingPlatformAuthenticatorAvailable`/`getClientCapabilities` | Calls `navigator.credentials.create/get.bind(navigator.credentials)`, captured at load | OK in both orders. If Bitwarden-style code assigns after us, 1Password gets skipped | OK; 1Password keeps its "protected" behaviour |
-| Bitwarden (2026.10.2) | Yes | `scripting.registerContentScripts` world MAIN, document_start, allFrames, https + localhost (+ `executeScript` into open tabs) | Plain assignment `navigator.credentials.create/get = fn` (own data property on the instance) | Calls `navigator.credentials.X.bind(navigator.credentials)`, captured at load | OK in both orders | OK |
-| Proton Pass (1.43.0) | Yes | static MAIN content script, document_start, top frame only | Plain assignment on the instance, plus plain assignment of the 2 PKC statics | Calls `i.create.bind(navigator.credentials)`, captured at load | OK (same as Bitwarden) | OK |
-| LastPass (4.157.0) | Yes | `registerContentScripts` world MAIN, document_start, allFrames, https | Plain assignment on the instance, plus the PKC statics forced to `true` | Calls `window.__nativeCredentialsCreate/Get`, a page-visible global bound at load. Resolves `null` on cancel | OK (same as Bitwarden) | OK |
-| Sticky Password (8.9.11) | Yes | ISOLATED content script appends `<script src=…spWebAuthnPageScript.js>`, which runs late | Plain assignment (Bitwarden-derived code) | Calls `navigatorCredentials.X`, bound at load | OK (same as Bitwarden) | OK |
-| Zoho Vault (6.10.1) | Yes | static MAIN content script, document_start, top frame | Plain assignment | Calls `originalCredentials.X.apply(this, arguments)`, bound at load | OK (same as Bitwarden) | OK |
-| Dashlane (6.2646.1) | Yes | static MAIN content script, document_start, all_frames, https | **`CredentialsContainer.prototype` create/get** replaced via `defineProperty({value: new Proxy(orig,{apply})})`. Also `PublicKeyCredential[Symbol.hasInstance]` and the 3 PKC statics | `Reflect.apply(original, thisArg, args)`, which forwards the caller's `this` | OK in both orders. A page that calls `CredentialsContainer.prototype.get.call(navigator.credentials)` gets **Illegal invocation** | OK |
-| NordPass (7.12.16) | Yes | static MAIN content script, document_start, all_frames | Assignment `CredentialsContainer.prototype.create/get = new Proxy(orig,{apply})`. `isUVPAA` forced to `true` | `e.apply(t, n)`, which forwards the caller's `this` | OK (same as Dashlane) | OK |
-| Keeper (18.2.0) | Yes | static MAIN content script, document_start, all_frames, `<all_urls>` | `CredentialsContainer.prototype.create.bind(navigator.credentials)`, then plain assignment on the instance. `isUVPAA` forced to `true`. Deletes `options.signal` while prompting | Calls the bound prototype method | **BREAKS when Keeper loads after us:** it binds the native method to our Proxy, so "another method" throws `TypeError: Illegal invocation` (simulated) | OK |
-| Enpass (6.11.18) | Yes | static MAIN content script, document_start, all_frames | `CredentialsContainer.prototype.X.bind(navigator.credentials)`, then **plain assignment to the prototype**. PKC statics wrapped | Calls the bound prototype method | **BREAKS when Enpass loads after us:** same Illegal invocation (simulated) | OK |
-| RoboForm (10.0.2.0) | Yes | static MAIN content script, document_start, all_frames, match_about_blank | **Own data property `credentials` on the `navigator` instance** (writable, configurable): a plain object with the old container's prototype. Also defines the PKC statics and the `parse*FromJSON` helpers | `b.get(a)`/`b.create(a)` on the object `navigator.credentials` returned at load | **BREAKS when RoboForm loads before us:** its own property hides our `Navigator.prototype` getter, so the card is never offered (simulated). After us: RoboForm prompts first, then us | OK in both orders (card first) |
-| KeePassXC-Browser (1.10.4.1) | Yes, if passkeys are enabled in its settings | ISOLATED document_start script waits for 2 `runtime.sendMessage` round-trips, then appends `<script src=…/content/passkeys.js>`. This runs late | **Own `navigator.credentials` data property, non-writable and NON-configurable**: a plain object with no prototype, no `preventSilentAccess`. PKC statics are non-configurable too | Calls `originalCredentials.create/get(options)` as a method of whatever it replaced | Usual order (it runs after us): KeePassXC prompts first, then the card, then the browser (works). If it ever ran first, the card would be bypassed, and that cannot be fixed | Same; the "it runs first" case cannot be fixed |
+| 1Password (8.12.44) | Yes | static MAIN content script, document_start, all_frames | **Non-configurable accessors** for `create`/`get` on the container *instance*, plus `PublicKeyCredential.isConditionalMediationAvailable`/`isUserVerifyingPlatformAuthenticatorAvailable`/`getClientCapabilities` | Calls the browser's `create`/`get`, bound to `navigator.credentials` at load | OK in both orders. If Bitwarden-style code assigns after us, 1Password gets skipped | OK; 1Password keeps its "protected" behaviour |
+| Bitwarden (2026.10.2) | Yes | `scripting.registerContentScripts` world MAIN, document_start, allFrames, https + localhost (+ `executeScript` into open tabs) | Plain assignment of its own `create`/`get` on the container instance (own data properties) | Calls the browser's methods, bound to `navigator.credentials` at load | OK in both orders | OK |
+| Proton Pass (1.43.0) | Yes | static MAIN content script, document_start, top frame only | Plain assignment on the instance, plus plain assignment of the 2 PKC statics | Calls the browser's methods, bound at load | OK (same as Bitwarden) | OK |
+| LastPass (4.157.0) | Yes | `registerContentScripts` world MAIN, document_start, allFrames, https | Plain assignment on the instance, plus the PKC statics forced to `true` | Calls the bound originals it kept at load in page-visible globals. Resolves `null` on cancel | OK (same as Bitwarden) | OK |
+| Sticky Password (8.9.11) | Yes | ISOLATED content script adds a script element that loads its page script, which runs late | Plain assignment (the same pattern as Bitwarden) | Calls the browser's methods, bound at load | OK (same as Bitwarden) | OK |
+| Zoho Vault (6.10.1) | Yes | static MAIN content script, document_start, top frame | Plain assignment | Calls the browser's methods, bound at load | OK (same as Bitwarden) | OK |
+| Dashlane (6.2646.1) | Yes | static MAIN content script, document_start, all_frames, https | **`CredentialsContainer.prototype` create/get** replaced with a Proxy around each original, installed with `Object.defineProperty`. Also `PublicKeyCredential[Symbol.hasInstance]` and the 3 PKC statics | Calls the original with the caller's `this` | OK in both orders. A page that calls `CredentialsContainer.prototype.get.call(navigator.credentials)` gets **Illegal invocation** | OK |
+| NordPass (7.12.16) | Yes | static MAIN content script, document_start, all_frames | Assigns a Proxy around each original to `CredentialsContainer.prototype` create/get. `isUVPAA` forced to `true` | Calls the original with the caller's `this` | OK (same as Dashlane) | OK |
+| Keeper (18.2.0) | Yes | static MAIN content script, document_start, all_frames, `<all_urls>` | Binds the prototype's `create`/`get` to `navigator.credentials` at load, then plain assignment on the instance. `isUVPAA` forced to `true`. Deletes `options.signal` while prompting | Calls the bound prototype method | **BREAKS when Keeper loads after us:** it binds the native method to our Proxy, so "another method" throws `TypeError: Illegal invocation` (simulated) | OK |
+| Enpass (6.11.18) | Yes | static MAIN content script, document_start, all_frames | Binds the prototype's `create`/`get` to `navigator.credentials` at load, then **plain assignment to the prototype**. PKC statics wrapped | Calls the bound prototype method | **BREAKS when Enpass loads after us:** same Illegal invocation (simulated) | OK |
+| RoboForm (10.0.2.0) | Yes | static MAIN content script, document_start, all_frames, match_about_blank | **Own data property `credentials` on the `navigator` instance** (writable, configurable): a plain object with the old container's prototype. Also defines the PKC statics and the `parse*FromJSON` helpers | Calls `get`/`create` on the container it found at load | **BREAKS when RoboForm loads before us:** its own property hides our `Navigator.prototype` getter, so the card is never offered (simulated). After us: RoboForm prompts first, then us | OK in both orders (card first) |
+| KeePassXC-Browser (1.10.4.1) | Yes, if passkeys are enabled in its settings | ISOLATED document_start script waits for 2 `runtime.sendMessage` round-trips, then adds a script element that loads its page script. This runs late | **Own `navigator.credentials` data property, non-writable and NON-configurable**: a plain object with no prototype, no `preventSilentAccess`. PKC statics are non-configurable too | Calls `create`/`get` as methods of the container it replaced | Usual order (it runs after us): KeePassXC prompts first, then the card, then the browser (works). If it ever ran first, the card would be bypassed, and that cannot be fixed | Same; the "it runs first" case cannot be fixed |
 | Apple iCloud Passwords (3.4.0) | **No** | — | Nothing. Only reads `autocomplete="… webauthn"` tokens | — | No conflict | — |
 | Strongbox AutoFill (1.2.5) | **No** | — | Nothing (passkeys go through macOS system AutoFill) | — | No conflict | — |
 | Norton Password Manager (8.3.1), Kaspersky Password Manager (11.0.43), Avira Password Manager (2.21) | **No** | — | Nothing | — | No conflict | — |
@@ -52,8 +52,8 @@ Mechanisms found (each has a simulation snippet below):
 
 ## What breaks our current approach, and why
 
-* **Keeper or Enpass loading after us.** Each runs
-  `CredentialsContainer.prototype.create.bind(navigator.credentials)`. Once our
+* **Keeper or Enpass loading after us.** Each binds the prototype's `create`
+  (and `get`) to `navigator.credentials` at load. Once our
   getter is installed, `navigator.credentials` is our Proxy. A Proxy is not a
   platform object, so when they fall back, the native method rejects with
   `TypeError: Failed to execute 'create' on 'CredentialsContainer': Illegal invocation`.
@@ -221,51 +221,56 @@ was changed.
 
 ## Per-extension details
 
+Each mechanism is described in our own words; the extensions' code is not
+quoted. File paths and line numbers say where in each shipped extension the
+behaviour was read.
+
 ### 1Password 8.12.44.33
 * **Hooks passkeys:** yes (source: `inline/injected/webauthn-listeners.js`,
   MAIN, document_start, all_frames, https + localhost; the ISOLATED
-  `inline/injected/webauthn.js` is its messenger).
-* **Mechanism (source):** at load, `d = new h(window)` keeps
-  `browserCreateRef: navigator.credentials.create.bind(navigator.credentials)`
-  (and the same for get). Then `Q()` runs, for each of
-  `navigator.credentials.create/get` and
-  `PublicKeyCredential.isConditionalMediationAvailable`/`isUserVerifyingPlatformAuthenticatorAvailable`/`getClientCapabilities`:
-  `Object.defineProperty(parent, name, {configurable:false, enumerable:true, get(){return o()?n:this["_"+r]??n}, set(i){ if(o()){console.warn(...);return} this["_"+r]=i }})`.
-  `o()` is "save passkeys" / "fill passkeys" enabled. When enabled, assignments
-  are refused with a console warning. When disabled, they are stored as
-  `_create`/`_get`. The getter still returns 1Password's own handler unless
-  `_create` exists, and that handler forwards to the browser.
-  This is where the `_create`/`_get` we saw come from: Bitwarden-style code
-  assigning after 1Password.
-* **Fallback (source):** `reason === "user-cancelled"` resolves `null`.
-  `fallback-requested`/`internal-error`/`invalid-request` and "no receiving end"
-  call `d.credentials.create(e)`, i.e. the bound reference captured at load.
-  For conditional get with fallback-requested it deletes `mediation` and calls
-  the bound get.
-* **Risk to us:** after us, `parentRef` is our Proxy. `defineProperty` has no
-  trap, so it lands on the real container, which is harmless because our `get`
-  trap still answers. Its bound refs point at our wrapper and `offered` stops
-  the re-entry. Before us, our fallback reads the accessor and reaches
-  1Password. The only problem is item 4 above (our `set` trap hides
-  1Password behind later assigners).
+  `inline/injected/webauthn.js` carries its messages).
+* **Mechanism (source):** at load it keeps the browser's `create` and `get`,
+  bound to `navigator.credentials`. It then redefines `create` and `get` on the
+  container instance, and the three `PublicKeyCredential` statics
+  (`isConditionalMediationAvailable`, `isUserVerifyingPlatformAuthenticatorAvailable`,
+  `getClientCapabilities`), as **non-configurable accessors**. While its
+  passkey saving or filling is switched on, the getter returns 1Password's own
+  handler and the setter refuses any assignment with a console warning. While
+  it is off, an assignment is kept aside on the container, and the getter
+  returns that if there is one, otherwise 1Password's handler, which forwards
+  to the browser. That explains the extra properties we saw on the container
+  when Bitwarden-style code assigned after 1Password.
+* **Fallback (source):** a cancel by the user resolves `null`. When its handler
+  asks for a fallback, reports an internal error or an invalid request, or
+  gets no answer from the extension, it calls the bound method it kept at load.
+  For a conditional get that asks for a fallback it removes `mediation` from
+  the options first.
+* **Risk to us:** after us, the object it redefines the properties on is our
+  Proxy. We have no `defineProperty` trap, so the definition lands on the real
+  container, which is harmless because our `get` trap still answers. Its bound
+  references point at our wrapper and `offered` stops the re-entry. Before us,
+  our fallback reads the accessor and reaches 1Password. The only problem is
+  item 4 above (our `set` trap hides 1Password behind later assigners).
 
 ### Bitwarden 2026.10.2 (open source, bitwarden/clients `apps/browser/src/autofill/fido2/content/`)
-* **Hooks passkeys:** yes, when the passkey setting is on (source:
-  `background.js` registers `{id:"fido2-page-script-registration", js:["content/fido2-page-script.js"], world:"MAIN"}`
-  with `matches:["https://*/*","http://localhost/*"], excludeMatches:["https://*/*.xml*"], allFrames:true, runAt:"document_start"`
-  via `chrome.scripting.registerContentScripts`, and injects into open tabs
-  with `scripting.executeScript` world MAIN).
-* **Mechanism (source, `content/fido2-page-script.js` L1199–1250):**
-  `browserCredentials = { create: navigator.credentials.create.bind(navigator.credentials), get: … }`,
-  then `navigator.credentials.create = createWebAuthnCredential; navigator.credentials.get = getWebAuthnCredential;`.
-  If the browser has no PublicKeyCredential it polyfills `navigator.credentials`
-  (never the case in Chrome). If isUVPAA is false it assigns
-  `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(true)`.
-  It skips sandboxed iframes and non-HTML documents.
-* **Fallback (source, L1277–1283, L1348–1354):** only when
-  `error.fallbackRequested`. It waits for window focus, then calls
-  `browserCredentials.create/get(options)`. On teardown (`destroy`, L1426–1430)
-  it assigns `browserCredentials.*` back.
+* **Hooks passkeys:** yes, when its passkey setting is on (source: its
+  background script registers the page script `content/fido2-page-script.js`
+  in the MAIN world with `chrome.scripting.registerContentScripts`, for https
+  pages and `http://localhost`, all frames, document_start, leaving out URLs
+  that look like XML documents; it also injects the same script into tabs
+  already open with `scripting.executeScript`).
+* **Mechanism (source, `content/fido2-page-script.js` L1199–1250):** it keeps
+  the browser's `create` and `get` bound to `navigator.credentials`, then
+  assigns its own functions to `navigator.credentials.create` and `.get`
+  (plain assignment, so they become own data properties of the instance). In a
+  browser without `PublicKeyCredential` it supplies a replacement
+  `navigator.credentials` (never the case in Chrome). If
+  `isUserVerifyingPlatformAuthenticatorAvailable` answers false, it replaces it
+  with one that answers true. It skips sandboxed iframes and non-HTML
+  documents.
+* **Fallback (source, L1277–1283, L1348–1354):** only when its handler asks
+  for one. It waits for the window to have focus, then calls the bound method
+  it kept. On teardown (L1426–1430) it puts the kept methods back.
 * **Risk to us:** none. When it runs after us, its bound "original" is our
   wrapper and `offered` sends the re-entry to the browser. Its assignment goes
   through our `set` trap.
@@ -273,70 +278,74 @@ was changed.
 ### Proton Pass 1.43.0 (open source, ProtonMail/WebClients `applications/pass-extension`)
 * **Hooks passkeys:** yes (source: `webauthn.js`, MAIN, document_start,
   **top frame only**, http+https).
-* **Mechanism (source):** `i = navigator.credentials;
-  u = i.create.bind(navigator.credentials); E = i.get.bind(…)`, then
-  `i.create = …; i.get = …` (plain assignment; in Firefox it uses
-  `exportFunction`). It also assigns `PublicKeyCredential.isConditionalMediationAvailable`
-  and `isUserVerifyingPlatformAuthenticatorAvailable` (each ORs Pass's answer
-  with the original).
-* **Fallback (source):** when there is no `publicKey`, the bridge is
-  disconnected, `intercept:false` (the user cancelled the intercept), or
-  BridgeTimeout/BridgeDisconnected, it calls the bound `u(e)`/`E(e)`.
-  BridgeAbort and other errors reject with NotAllowedError.
+* **Mechanism (source):** it keeps the container's `create` and `get` bound to
+  `navigator.credentials`, then assigns its own functions on the instance
+  (plain assignment; in Firefox through `exportFunction`). It also replaces
+  `isConditionalMediationAvailable` and
+  `isUserVerifyingPlatformAuthenticatorAvailable` with functions that answer
+  true when either Pass or the browser's original does.
+* **Fallback (source):** it calls the bound originals when the request has no
+  `publicKey`, its messaging bridge is disconnected, the user chose not to use
+  Pass, or the bridge times out or disconnects. An abort and other errors
+  reject with NotAllowedError.
 * **Risk to us:** none (same as Bitwarden).
 
 ### LastPass 4.157.0
-* **Hooks passkeys:** yes (source: `background-redux-new.js`
-  `registerContentScripts([{id:"credentialsLibrary", world:"MAIN", matches:["https://*/*"], excludeMatches:[lastpass.com], js:["web-client-credentials-overrides.js"], runAt:"document_start", allFrames:true}, …])`).
-* **Mechanism (source, `web-client-credentials-overrides.js`):**
-  `window.__nativeCredentialsCreate ||= navigator.credentials.create.bind(navigator.credentials)`
-  (and the same for Get; these are **page-visible globals**), then
-  `navigator.credentials.create = t => new Promise(…)` (arrow functions, plain
-  assignment). It saves the PKC statics on `window.__isConditionalMediationAvailable`/`__isUserVerifyingPlatformAuthenticatorAvailable`
-  and forces both to `() => Promise.resolve(true)`.
-* **Fallback (source):** restores the two PKC statics, then
-  `window.__nativeCredentialsCreate(t)`. A cancel or abort with
-  `cancelWithoutNative` **resolves `null`** (it does not throw).
-* **Risk to us:** none. Because of `||=`, a second copy in the same frame
-  keeps the first original.
+* **Hooks passkeys:** yes (source: `background-redux-new.js` registers the
+  MAIN-world script `web-client-credentials-overrides.js` with
+  `chrome.scripting.registerContentScripts`, for https pages other than
+  lastpass.com, all frames, document_start).
+* **Mechanism (source, `web-client-credentials-overrides.js`):** it keeps the
+  browser's `create` and `get`, bound to `navigator.credentials`, in two
+  **globals on `window` that the page can see**, set only if they are not set
+  already. Then it assigns its own functions on the instance (plain
+  assignment). It keeps the two `PublicKeyCredential` statics in page-visible
+  globals too, and makes both answer true.
+* **Fallback (source):** it puts the two statics back, then calls the kept
+  global. A cancel or abort that it handles itself **resolves `null`** (it does
+  not throw).
+* **Risk to us:** none. Because the globals are set only once, a second copy
+  in the same frame keeps the first originals.
 
 ### Sticky Password 8.9.11
 * **Hooks passkeys:** yes (source: `spWebAuthnContent.js` L302–311, an
-  ISOLATED document_start content script, calls
-  `HTMLTools.InjectPageScriptForDocument` → `<script src="/spWebAuthnPageScript.js">`.
-  As an injected external script it runs **later** than document_start
-  MAIN scripts; inferred).
-* **Mechanism (source, `spWebAuthnPageScript.js` L506–511):** a Bitwarden-derived
-  copy: `navigatorCredentials = {create: navigator.credentials.create.bind(navigator.credentials), …}`,
-  then plain assignment.
-* **Fallback (source, L519/540/551/632):** `navigatorCredentials.create/get(options)`.
+  ISOLATED document_start content script, adds a script element that loads the
+  extension's `spWebAuthnPageScript.js`. A script added that way runs **later**
+  than document_start MAIN scripts; inferred).
+* **Mechanism (source, `spWebAuthnPageScript.js` L506–511):** the same pattern
+  as Bitwarden: `create` and `get` kept bound to `navigator.credentials`, then
+  plain assignment on the instance.
+* **Fallback (source, L519/540/551/632):** it calls the bound methods it kept.
 * **Risk to us:** none.
 
 ### Zoho Vault 6.10.1
 * **Hooks passkeys:** yes (source: `js/content_scripts/passkey_main.out.js`,
   MAIN, document_start, top frame).
-* **Mechanism (source, L474–480):** `originalCredentials = {create: navigator.credentials.create.bind(navigator.credentials), …}`,
-  then `window.navigator.credentials.create = createPasskey` (plain assignment).
-* **Fallback (source, L511–534, L644–666):** `originalCredentials.create.apply(this, arguments)`.
-  The binding makes the `this` irrelevant.
+* **Mechanism (source, L474–480):** `create` and `get` kept bound to
+  `navigator.credentials`, then plain assignment on the instance.
+* **Fallback (source, L511–534, L644–666):** it calls the kept methods with the
+  caller's `this` and arguments. They are bound, so the `this` makes no
+  difference.
 * **Risk to us:** none.
 
 ### Dashlane 6.2646.1
 * **Hooks passkeys:** yes (source: `content/pageScripts/dashlane-webauthn-page-script.js`,
   static MAIN content script, document_start, all_frames, https).
-* **Mechanism (source):** `s(e=Object.getPrototypeOf(window.navigator.credentials)??window.navigator.credentials,"get",…)`,
-  where `s(obj,key,fn)` is `Object.defineProperty(obj, key, {value: new Proxy(obj[key], {apply:(orig,thisArg,args)=>fn({original:orig,thisArg,apply:Reflect.apply},...args)})})`.
-  So it wraps **`CredentialsContainer.prototype.get/create`**; attributes stay
-  writable and configurable. It also wraps `PublicKeyCredential[Symbol.hasInstance]`,
+* **Mechanism (source):** it wraps **`CredentialsContainer.prototype.get` and
+  `.create`** (found as the prototype of `navigator.credentials`), each in a
+  Proxy whose `apply` handler hands the original function, the caller's `this`
+  and the arguments to Dashlane's code, and installs it with
+  `Object.defineProperty`; the attributes stay writable and configurable. It
+  also wraps `PublicKeyCredential[Symbol.hasInstance]`,
   `AuthenticatorAssertionResponse[Symbol.hasInstance]` and
   `AuthenticatorAttestationResponse[Symbol.hasInstance]` with **async**
   functions. They return a Promise, which is always truthy, so on Dashlane
   pages `anything instanceof PublicKeyCredential` is `true`. It also wraps
   `isConditionalMediationAvailable`, `getClientCapabilities` and
   `isUserVerifyingPlatformAuthenticatorAvailable`.
-* **Fallback (source):** `status === "useFallback"` (for conditional get with
-  reason `otherAuthenticator` it also deletes `mediation`) calls
-  `Reflect.apply(original, thisArg, [options])`, using **the caller's `this`**.
+* **Fallback (source):** when its handler asks for the browser (for a
+  conditional get that wants another authenticator it removes `mediation`
+  first), it calls the original with **the caller's `this`**.
 * **Risk to us:** low. `Object.getPrototypeOf(ourProxy)` correctly gives
   `CredentialsContainer.prototype`. We always call it with `this` set to the
   real container. If it loads before us, our captured `native` *is* Dashlane's
@@ -349,56 +358,68 @@ was changed.
 ### NordPass 7.12.16
 * **Hooks passkeys:** yes (source: `js/passkeys.js`, static MAIN, document_start,
   all_frames, http+https).
-* **Mechanism (source):** `` `credentials` in navigator && (PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(!0), CredentialsContainer.prototype.create = new Proxy(CredentialsContainer.prototype.create, {async apply(e,t,n){…}}), CredentialsContainer.prototype.get = new Proxy(…)) ``.
-  It forces isUVPAA to true **unconditionally**.
-* **Fallback (source):** `e.apply(t, n)` (the caller's `this`). Triggers:
-  no publicKey, not logged in or not allowed, conditional mediation,
-  `LOGIN_OR_MP_SCREEN_CLOSED`, or `choice === "use_browser_method"`.
+* **Mechanism (source):** when `navigator` has `credentials`, it assigns to
+  `CredentialsContainer.prototype.create` and `.get` a Proxy around each
+  original, whose `apply` handler runs NordPass's code, and replaces
+  `isUserVerifyingPlatformAuthenticatorAvailable` with a function that answers
+  true **unconditionally**.
+* **Fallback (source):** it calls the original with the caller's `this` and
+  arguments. It does so when the request has no `publicKey`, the user is not
+  logged in or not allowed, for conditional mediation, when the user closes its
+  login or master-password screen, or when the user picks the browser's method.
 * **Risk to us:** same as Dashlane.
 
 ### Keeper 18.2.0
 * **Hooks passkeys:** yes (source: `content_scripts/webauthn/webauthn.js`, static
-  MAIN, document_start, all_frames, `<all_urls>`. It only runs when
-  `window.isSecureContext`).
-* **Mechanism (source):** `!function(t,n){ … g = CredentialsContainer.prototype.create.bind(t), A = CredentialsContainer.prototype.get.bind(t), t.create = this.create, t.get = this.get, PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async()=>!0 … }(window.navigator.credentials, window.PublicKeyCredential)`.
-  It **deletes `options.signal`** while it prompts and puts it back before
-  falling back.
-* **Fallback (source):** if the user declines (falsy result), `await g(e)` /
-  `await A(e)`.
-* **Risk to us: HIGH when Keeper loads after us.** `t` is our Proxy, so `g`
-  is the native method bound to a non-platform object, and the fallback rejects
-  with Illegal invocation (simulated). Fixed by change 2. Assigning
-  `t.create` goes through our `set` trap, which is fine.
+  MAIN, document_start, all_frames, `<all_urls>`. It only runs in a secure
+  context).
+* **Mechanism (source):** at load it binds `CredentialsContainer.prototype.create`
+  and `.get` to `navigator.credentials` and keeps them, then assigns its own
+  `create` and `get` on the container instance, and replaces
+  `isUserVerifyingPlatformAuthenticatorAvailable` with one that answers true.
+  It **removes `options.signal`** while it shows its prompt and puts it back
+  before falling back.
+* **Fallback (source):** if the user declines, it calls the bound methods it
+  kept at load.
+* **Risk to us: HIGH when Keeper loads after us.** By then
+  `navigator.credentials` is our Proxy, so the native method it binds is bound
+  to a non-platform object, and the fallback rejects with Illegal invocation
+  (simulated). Fixed by change 2. Its assignment on the instance goes through
+  our `set` trap, which is fine.
 
 ### Enpass 6.11.18
 * **Hooks passkeys:** yes (source: `injected/scripts/webauthnInterceptor.js`, static
   MAIN, document_start, all_frames, http+https).
-* **Mechanism (source):** `if('credentials' in navigator){ const e = CredentialsContainer.prototype.create.bind(navigator.credentials), n = CredentialsContainer.prototype.get.bind(navigator.credentials); CredentialsContainer.prototype.create = function(n){…}; CredentialsContainer.prototype.get = function(e){…} }`.
-  Plain assignment to the **prototype**. It also wraps isUVPAA (true when Enpass
-  passkeys are enabled) and, via `l?.apply(PublicKeyCredential, …)`, a signal
-  API.
-* **Fallback (source):** the bound `e(n)` / `n(e)`. It also falls back for
-  origins Enpass does not handle (`!w(window.origin)`) and when there is no
-  `user.id`.
+* **Mechanism (source):** when `navigator` has `credentials`, it binds
+  `CredentialsContainer.prototype.create` and `.get` to `navigator.credentials`
+  and keeps them, then assigns its own functions to the **prototype's** `create`
+  and `get` (plain assignment). It also wraps
+  `isUserVerifyingPlatformAuthenticatorAvailable` (true when Enpass passkeys are
+  on) and a signal API.
+* **Fallback (source):** it calls the bound methods. It also falls back for
+  origins Enpass does not handle and when the request has no `user.id`.
 * **Risk to us: HIGH when Enpass loads after us.** Same as Keeper (simulated).
   Fixed by change 2.
 
 ### RoboForm 10.0.2.0
 * **Hooks passkeys:** yes (source: `inject.js`, static MAIN, document_start,
   all_frames, **match_about_blank**, `<all_urls>`; it skips roboform.com/.eu).
-* **Mechanism (source, `inject.js` L6–36):** `Object.defineProperty(navigator, "credentials", {value: (function(a){ const b = a ?? {…stubs}; const c = {get:d, create:f, preventSilentAccess:b.preventSilentAccess, store:b.store}; a && Object.setPrototypeOf(c, Object.getPrototypeOf(a)); return c; …})(navigator.credentials), writable:true, configurable:true})`.
-  This is an **own property on the navigator instance**. It also uses
-  `defineProperty` for `PublicKeyCredential.isConditionalMediationAvailable`,
+* **Mechanism (source, `inject.js` L6–36):** it defines an **own `credentials`
+  property on the `navigator` instance** (writable, configurable) holding a
+  plain object of its own: `get` and `create` are RoboForm's functions,
+  `preventSilentAccess` and `store` are copied from the old container (or
+  stand-ins if there was none), and the object's prototype is set to the old
+  container's prototype. It also uses `defineProperty` (writable,
+  configurable) for `PublicKeyCredential.isConditionalMediationAvailable`,
   `isUserVerifyingPlatformAuthenticatorAvailable`, `getClientCapabilities`,
   `signalUnknownCredential`, `signalCurrentUserDetails`,
-  `parseRequestOptionsFromJSON` and `parseCreationOptionsFromJSON` (all
-  writable and configurable). The copied `preventSilentAccess`/`store` are
-  unbound native methods, so `navigator.credentials.preventSilentAccess()`
-  throws Illegal invocation on every RoboForm page. That is RoboForm's own
-  bug, with or without us.
-* **Fallback (source):** if not enabled, no publicKey, or no credential
-  returned, it calls `b.get(a)`/`b.create(a)` on the old container. If the
-  native messaging call returns nothing it resolves `null`.
+  `parseRequestOptionsFromJSON` and `parseCreationOptionsFromJSON`. The copied
+  `preventSilentAccess`/`store` are unbound native methods, so
+  `navigator.credentials.preventSilentAccess()` throws Illegal invocation on
+  every RoboForm page. That is RoboForm's own bug, with or without us.
+* **Fallback (source):** if it is not enabled, the request has no `publicKey`,
+  or it returns no credential, it calls `get`/`create` on the old container it
+  kept. If its native messaging call returns nothing it resolves `null`.
 * **Risk to us: HIGH when RoboForm loads before us.** Its own property hides
   `Navigator.prototype.credentials`, so the card is never offered (simulated).
   Fixed by change 4, after which the card is offered first and RoboForm is
@@ -408,22 +429,23 @@ was changed.
 ### KeePassXC-Browser 1.10.4.1 (open source, keepassxreboot/keepassxc-browser)
 * **Hooks passkeys:** only if "passkeys" is enabled in its settings. Source:
   `content/passkeys-inject.js` (ISOLATED, document_start, all_frames,
-  `<all_urls>`). It awaits `runtime.sendMessage({action:'load_settings'})` and
-  `is_site_ignored`, then appends `<script src=chrome-extension://…/content/passkeys.js>`
-  and removes it. So it runs **late**: after all document_start MAIN scripts,
-  and possibly after early inline page scripts (inferred).
-* **Mechanism (source, `content/passkeys.js` L267–337):** `originalCredentials = navigator.credentials;`
-  `Object.defineProperty(navigator, 'credentials', { value: passkeysCredentials })`.
-  This is a **non-writable, non-configurable** own data property holding a plain
-  object `{create, get, store}`: no prototype, no `preventSilentAccess`, and
-  `instanceof CredentialsContainer` is false. It also uses non-configurable
-  `defineProperty` to set `PublicKeyCredential.isConditionalMediationAvailable`
-  to `async () => false` and `isUserVerifyingPlatformAuthenticatorAvailable`
-  to `async () => true`.
-* **Fallback (source):** when `response.fallback` is set (the user setting
-  `passkeysFallback`), it waits for focus, then calls
-  `originalCredentials.create/get(options)` as a method. Conditional get goes
-  straight to `originalCredentials.get`. With no publicKey it returns `null`.
+  `<all_urls>`). It waits for two messages to its background page (its
+  settings, and whether the site is ignored), then adds a script element that
+  loads the extension's `content/passkeys.js`, and removes the element. So it
+  runs **late**: after all document_start MAIN scripts, and possibly after
+  early inline page scripts (inferred).
+* **Mechanism (source, `content/passkeys.js` L267–337):** it keeps the old
+  `navigator.credentials`, then defines an own `credentials` data property on
+  `navigator`, **non-writable and non-configurable**, holding a plain object
+  with `create`, `get` and `store` only: no prototype, no
+  `preventSilentAccess`, and `instanceof CredentialsContainer` is false. It
+  also uses non-configurable `defineProperty` to make
+  `PublicKeyCredential.isConditionalMediationAvailable` answer false and
+  `isUserVerifyingPlatformAuthenticatorAvailable` answer true.
+* **Fallback (source):** when the response asks for a fallback (a user
+  setting), it waits for focus, then calls `create`/`get` on the old container
+  as methods. Conditional get goes straight to the old container. With no
+  `publicKey` it returns `null`.
 * **Risk to us:** after us (the normal case) it works: KeePassXC prompts, then
   the card, then the browser. If KeePassXC ever got in first we could not
   install anything, because the property is non-configurable. In that case we
@@ -475,30 +497,32 @@ synchronous inline `<script>` at the top of the test page (as `?pm=1` does).
 // accessors on the container instance (and on PublicKeyCredential statics).
 (() => {
   const NAME = '1password', T = (window.__pmTrace ||= []);
-  const c = navigator.credentials;
-  const ref = { create: c.create.bind(c), get: c.get.bind(c) };  // browserCreateRef / browserGetRef
+  const container = navigator.credentials;
+  const kept = { create: container.create.bind(container), get: container.get.bind(container) };
   const handler = kind => async function (options) {
-    if (!options?.publicKey) return ref[kind](options);
+    if (!options?.publicKey) return kept[kind](options);
     T.push(NAME);
     if (window.__pmAccept === NAME) return { id: NAME };
-    return ref[kind](options);                                     // "fallback-requested" / "internal-error"
+    return kept[kind](options);                                     // declined or failed: back to the browser
   };
   for (const kind of ['create', 'get']) {
-    const n = handler(kind);
-    // Real getter: shouldProtectHook() ? n : this['_' + kind] ?? n  (protected while passkey save/fill is on)
+    const hook = handler(kind);
+    // The extension's getter returns its hook while passkey saving or filling is
+    // on; otherwise it returns what the page last assigned, if anything.
     Object.defineProperty(navigator.credentials, kind, {
       configurable: false, enumerable: true,
-      get() { return n; },
-      set(v) { console.warn(`Cannot overwrite navigator.credentials.${kind} method while 1Password is enabled`); },
+      get() { return hook; },
+      set(v) { console.warn(`${NAME} simulation: navigator.credentials.${kind} stays hooked`); },
     });
   }
+  const assigned = {};   // what the page assigns to the statics is kept aside, never returned
   for (const m of ['isConditionalMediationAvailable', 'isUserVerifyingPlatformAuthenticatorAvailable', 'getClientCapabilities']) {
-    const orig = PublicKeyCredential[m]?.bind(PublicKeyCredential);
-    const n = m === 'getClientCapabilities'
-      ? async () => ({ ...(await orig?.()), conditionalGet: true, userVerifyingPlatformAuthenticator: true })
+    const browserStatic = PublicKeyCredential[m]?.bind(PublicKeyCredential);
+    const hook = m === 'getClientCapabilities'
+      ? async () => ({ ...(await browserStatic?.()), conditionalGet: true, userVerifyingPlatformAuthenticator: true })
       : async () => true;
     Object.defineProperty(PublicKeyCredential, m, {
-      configurable: false, enumerable: true, get() { return n; }, set(v) { this['_' + m] = v; },
+      configurable: false, enumerable: true, get() { return hook; }, set(v) { assigned[m] = v; },
     });
   }
 })();
@@ -510,20 +534,20 @@ synchronous inline `<script>` at the top of the test page (as `?pm=1` does).
 // Bitwarden 2026.10 (content/fido2-page-script.js), also Sticky Password
 // (spWebAuthnPageScript.js, injected <script>), Zoho Vault (passkey_main.out.js),
 // Proton Pass (webauthn.js) and LastPass (web-client-credentials-overrides.js,
-// which keeps the bound originals on window.__nativeCredentialsCreate/Get).
+// which also keeps the bound originals on window properties).
 // Bound originals from navigator.credentials, then plain assignment onto the
 // instance (an own, writable, configurable data property).
 (() => {
   const NAME = 'bitwarden', T = (window.__pmTrace ||= []);
-  const browserCredentials = {
+  const kept = {
     create: navigator.credentials.create.bind(navigator.credentials),
     get: navigator.credentials.get.bind(navigator.credentials),
   };
   const wrap = kind => async function (options) {
-    if (options == null || !('publicKey' in options)) return browserCredentials[kind](options);
+    if (options == null || !('publicKey' in options)) return kept[kind](options);
     T.push(NAME);
     if (window.__pmAccept === NAME) return { id: NAME };
-    return browserCredentials[kind](options);                      // error.fallbackRequested
+    return kept[kind](options);                                     // declined: back to the browser
   };
   navigator.credentials.create = wrap('create');
   navigator.credentials.get = wrap('get');
@@ -542,13 +566,13 @@ synchronous inline `<script>` at the top of the test page (as `?pm=1` does).
   const proto = Object.getPrototypeOf(window.navigator.credentials) ?? window.navigator.credentials;
   for (const kind of ['get', 'create']) {
     const p = new Proxy(proto[kind], {
-      apply: async (original, thisArg, args) => {
-        const [options] = args;
+      apply: async (target, thisArg, argumentsList) => {
+        const [options] = argumentsList;
         if (options?.publicKey) {
           T.push(NAME);
           if (window.__pmAccept === NAME) return { id: NAME };
         }
-        return Reflect.apply(original, thisArg, [options]);       // status "useFallback"
+        return Reflect.apply(target, thisArg, [options]);          // declined: back to the browser
       },
     });
     Object.defineProperty(proto, kind, { value: p });
@@ -556,7 +580,9 @@ synchronous inline `<script>` at the top of the test page (as `?pm=1` does).
   // Dashlane also wraps PublicKeyCredential[Symbol.hasInstance] with an async
   // function, so `x instanceof PublicKeyCredential` is always truthy (a Promise).
   Object.defineProperty(PublicKeyCredential, Symbol.hasInstance, {
-    value: new Proxy(Function.prototype[Symbol.hasInstance], { apply: async (o, t, a) => Reflect.apply(o, t, a) }),
+    value: new Proxy(Function.prototype[Symbol.hasInstance], {
+      apply: async (target, thisArg, argumentsList) => Reflect.apply(target, thisArg, argumentsList),
+    }),
   });
 })();
 ```
@@ -565,20 +591,20 @@ synchronous inline `<script>` at the top of the test page (as `?pm=1` does).
 
 ```js
 // NordPass 7.12 (js/passkeys.js): MAIN content script, document_start,
-// all_frames. Assigns a Proxy(apply) to the PROTOTYPE methods; fallback is
-// e.apply(t, n) with the caller's `this`. Forces isUVPAA to true.
+// all_frames. Assigns a Proxy(apply) to the PROTOTYPE methods; the fallback
+// calls the original with the caller's `this`. Forces isUVPAA to true.
 (() => {
   const NAME = 'nordpass', T = (window.__pmTrace ||= []);
   if (!('credentials' in navigator)) return;
   PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(true);
   for (const kind of ['create', 'get']) {
     CredentialsContainer.prototype[kind] = new Proxy(CredentialsContainer.prototype[kind], {
-      async apply(e, t, n) {
-        const [r] = n;
-        if (!r?.publicKey || r.mediation === 'conditional') return e.apply(t, n);
+      async apply(target, thisArg, argumentsList) {
+        const [options] = argumentsList;
+        if (!options?.publicKey || options.mediation === 'conditional') return target.apply(thisArg, argumentsList);
         T.push(NAME);
         if (window.__pmAccept === NAME) return { id: NAME };
-        return e.apply(t, n);                                       // choice "use_browser_method"
+        return target.apply(thisArg, argumentsList);                // the person chose the browser
       },
     });
   }
@@ -593,19 +619,20 @@ synchronous inline `<script>` at the top of the test page (as `?pm=1` does).
 // navigator.credentials is at load, then assigns onto the instance.
 (() => {
   const NAME = 'keeper', T = (window.__pmTrace ||= []);
-  const t = window.navigator.credentials;
-  if (!window.isSecureContext || !t || !window.PublicKeyCredential) return;
-  const g = CredentialsContainer.prototype.create.bind(t), A = CredentialsContainer.prototype.get.bind(t);
-  const make = fb => async function (e) {
-    if (e == null || !e.publicKey) return fb(e);
-    const s = e.signal; delete e.signal;                            // Keeper mutates the caller's options
+  const container = window.navigator.credentials;
+  if (!window.isSecureContext || !container || !window.PublicKeyCredential) return;
+  const keptCreate = CredentialsContainer.prototype.create.bind(container);
+  const keptGet = CredentialsContainer.prototype.get.bind(container);
+  const make = fallback => async function (options) {
+    if (options == null || !options.publicKey) return fallback(options);
+    const signal = options.signal; delete options.signal;          // Keeper mutates the caller's options
     T.push(NAME);
     if (window.__pmAccept === NAME) return { id: NAME };
-    e.signal = s;
-    return await fb(e);
+    options.signal = signal;
+    return await fallback(options);
   };
-  t.create = make(g);
-  t.get = make(A);
+  container.create = make(keptCreate);
+  container.get = make(keptGet);
   PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () => true;
 })();
 ```
@@ -619,23 +646,26 @@ synchronous inline `<script>` at the top of the test page (as `?pm=1` does).
 (() => {
   const NAME = 'enpass', T = (window.__pmTrace ||= []);
   if (!('credentials' in navigator)) return;
-  const fb = {
+  const kept = {
     create: CredentialsContainer.prototype.create.bind(navigator.credentials),
     get: CredentialsContainer.prototype.get.bind(navigator.credentials),
   };
   for (const kind of ['create', 'get']) {
-    CredentialsContainer.prototype[kind] = function (o) {
-      return new Promise((res, rej) => {
-        if (!o?.publicKey) return void fb[kind](o).then(res, rej);
+    CredentialsContainer.prototype[kind] = function (options) {
+      return new Promise((resolve, reject) => {
+        if (!options?.publicKey) return void kept[kind](options).then(resolve, reject);
         T.push(NAME);
-        if (window.__pmAccept === NAME) return res({ id: NAME });
-        fb[kind](o).then(res, rej);                                 // user picked "use another device"
+        if (window.__pmAccept === NAME) return resolve({ id: NAME });
+        kept[kind](options).then(resolve, reject);                   // the person chose another device
       });
     };
   }
-  const uv = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable;
-  PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async (...a) => (await enpassPasskeysEnabled()) || uv.apply(PublicKeyCredential, a);
-  async function enpassPasskeysEnabled() { return true; }
+  // isUVPAA answers true while the simulated extension handles passkeys,
+  // otherwise it asks the browser's own.
+  const browserUvpaa = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable;
+  PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable =
+    async (...args) => (await handlesPasskeys()) || browserUvpaa.apply(PublicKeyCredential, args);
+  async function handlesPasskeys() { return true; }
 })();
 ```
 
@@ -645,18 +675,18 @@ synchronous inline `<script>` at the top of the test page (as `?pm=1` does).
 // RoboForm 10.0 (inject.js): MAIN content script, document_start, all_frames,
 // match_about_blank. Shadows Navigator.prototype.credentials with an OWN data
 // property on the navigator instance (writable, configurable) holding a plain
-// object whose prototype is copied from the old container. Fallback calls the
-// old container as a method: b.get(a) / b.create(a).
+// object whose prototype is copied from the old container. The fallback calls
+// the old container's get or create as a method of that container.
 (() => {
   const NAME = 'roboform', T = (window.__pmTrace ||= []);
   Object.defineProperty(navigator, 'credentials', {
-    value: (function (a) {
-      const b = a ?? { get: async () => null, create: async () => null };
-      const c = { get: d, create: f, preventSilentAccess: b.preventSilentAccess, store: b.store };
-      if (a) Object.setPrototypeOf(c, Object.getPrototypeOf(a));
-      return c;
-      async function d(o) { if (!o.publicKey) return b.get(o); T.push(NAME); if (window.__pmAccept === NAME) return { id: NAME }; return b.get(o); }
-      async function f(o) { if (!o.publicKey) return b.create(o); T.push(NAME); if (window.__pmAccept === NAME) return { id: NAME }; return b.create(o); }
+    value: (function (old) {
+      const kept = old ?? { get: async () => null, create: async () => null };
+      const replacement = { get, create, preventSilentAccess: kept.preventSilentAccess, store: kept.store };
+      if (old) Object.setPrototypeOf(replacement, Object.getPrototypeOf(old));
+      return replacement;
+      async function get(options) { if (!options.publicKey) return kept.get(options); T.push(NAME); if (window.__pmAccept === NAME) return { id: NAME }; return kept.get(options); }
+      async function create(options) { if (!options.publicKey) return kept.create(options); T.push(NAME); if (window.__pmAccept === NAME) return { id: NAME }; return kept.create(options); }
     })(navigator.credentials),
     writable: true, configurable: true,
   });
@@ -669,35 +699,35 @@ synchronous inline `<script>` at the top of the test page (as `?pm=1` does).
 
 ```js
 // KeePassXC-Browser 1.10 (content/passkeys.js): an ISOLATED content script at
-// document_start awaits two runtime.sendMessage round-trips, then appends a
-// <script src=chrome-extension://.../content/passkeys.js>, so it runs late
-// (after document_start scripts, usually before/around page scripts). Replaces
+// document_start waits for two round trips to the extension, then adds its page
+// script to the page as a script element, so it runs late (after
+// document_start scripts, usually before or around page scripts). Replaces
 // navigator.credentials with an OWN, NON-writable, NON-configurable data
 // property holding a plain object (no CredentialsContainer prototype).
 (() => {
   const NAME = 'keepassxc', T = (window.__pmTrace ||= []);
-  const originalCredentials = navigator.credentials;
-  const passkeysCredentials = {
+  const oldContainer = navigator.credentials;
+  const replacement = {
     async create(options) {
       if (!options?.publicKey) return null;
       T.push(NAME);
       if (window.__pmAccept === NAME) return { id: NAME };
-      return originalCredentials.create(options);                  // response.fallback
+      return oldContainer.create(options);                          // declined: back to the browser
     },
     async get(options) {
       if (!options?.publicKey || options?.mediation === 'silent') return null;
-      if (options?.mediation === 'conditional') return originalCredentials.get(options);
+      if (options?.mediation === 'conditional') return oldContainer.get(options);
       T.push(NAME);
       if (window.__pmAccept === NAME) return { id: NAME };
-      return originalCredentials.get(options);
+      return oldContainer.get(options);
     },
-    async store(credential) { return originalCredentials.store(credential); },
+    async store(credential) { return oldContainer.store(credential); },
   };
   try {
-    Object.defineProperty(navigator, 'credentials', { value: passkeysCredentials });
+    Object.defineProperty(navigator, 'credentials', { value: replacement });
     Object.defineProperty(PublicKeyCredential, 'isConditionalMediationAvailable', { value: async () => false });
     Object.defineProperty(PublicKeyCredential, 'isUserVerifyingPlatformAuthenticatorAvailable', { value: async () => true });
-  } catch (err) { console.log('Cannot override navigator.credentials: ', err); }
+  } catch (err) { console.log(`${NAME} simulation: navigator.credentials not replaced`, err); }
 })();
 ```
 

@@ -3,18 +3,19 @@
 // navigator.credentials is at load, then assigns onto the instance.
 (() => {
   const NAME = 'keeper', T = (window.__pmTrace ||= []);
-  const t = window.navigator.credentials;
-  if (!window.isSecureContext || !t || !window.PublicKeyCredential) return;
-  const g = CredentialsContainer.prototype.create.bind(t), A = CredentialsContainer.prototype.get.bind(t);
-  const make = fb => async function (e) {
-    if (e == null || !e.publicKey) return fb(e);
-    const s = e.signal; delete e.signal;                            // Keeper mutates the caller's options
+  const container = window.navigator.credentials;
+  if (!window.isSecureContext || !container || !window.PublicKeyCredential) return;
+  const keptCreate = CredentialsContainer.prototype.create.bind(container);
+  const keptGet = CredentialsContainer.prototype.get.bind(container);
+  const make = fallback => async function (options) {
+    if (options == null || !options.publicKey) return fallback(options);
+    const signal = options.signal; delete options.signal;          // Keeper mutates the caller's options
     T.push(NAME);
     if (window.__pmAccept === NAME) return { id: NAME };
-    e.signal = s;
-    return await fb(e);
+    options.signal = signal;
+    return await fallback(options);
   };
-  t.create = make(g);
-  t.get = make(A);
+  container.create = make(keptCreate);
+  container.get = make(keptGet);
   PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () => true;
 })();

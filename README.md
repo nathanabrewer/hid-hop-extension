@@ -149,6 +149,7 @@ type it. It never holds a password and never fills a page.
 | `tools/` | `signing-console/` (RFC 9421 request signing with a card-opened session), `card-on-phone/`, `exercises/` (try the card path at your desk, with live timings: `.venv/bin/python tools/exercises/server.py`, then http://localhost:18788/) |
 | `tests/` | the tests below |
 | `applets/pq-desk/` | desk prototype measuring post-quantum building blocks as Java Card applet code: Keccak, ML-KEM-512 decapsulation (test keys only, not loaded onto cards); its own README |
+| `applets/lms-card/` | a bench test of a stateful hash-based signer (RFC 8554 HSS/LMS) as a Java Card applet: the design note, the applet, desk tests in jCardSim and an independent verifier (test keys only; nothing here loads it onto a card); its own README |
 | `docs/` | what the Cryptnox card can do, FIDO2 on a blank Java Card, the virtual-HID research, how password managers hook WebAuthn, and the [research](docs/card-research.md) the project started from |
 | `reference/` | the signing-session protocol v2 on the card path; `signature_input.py`, the strict Signature-Input reader the signing console's server uses (the dongle's own design and demo are in `hid-hop-firmware`) |
 

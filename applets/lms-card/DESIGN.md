@@ -1,7 +1,9 @@
 # LMS signer on a Java Card: design note
 
 Status: revision 3, 2026-12-06: security review of revision 1 (findings F1 to F12) folded in, and
-the bottom-tree index asked for in the review of revision 2. Nothing below is built yet.
+the bottom-tree index asked for in the review of revision 2. Built 2026-12-06 (`src/`, with the
+desk tests in `desk/` and `test/`; see README.md); the desk tests pass in jCardSim. Nothing has run
+on a card yet. What the build added or settled is marked "(built)".
 
 A capability test: can a JCOP 4 card (P71D321, Java Card 3.0.5) hold a stateful hash-based
 signature key, make it from its own random generator, keep the private part to itself and sign
@@ -77,8 +79,10 @@ Nothing reads SEED, I's inputs, a private element x, a chain value or anything f
 follow. What leaves the card is the public keys, the signatures and the status.
 
 Status words: no key 0x6A88; a tree is owed first, or a command is out of order 0x6985; the key
-is used up 0x6984 ("reference data not usable"); a failed on-card check 0x6F00. The applet
-ignores its install parameters, implements no Shareable interface and is not multiselectable.
+is used up 0x6984 ("reference data not usable"); a failed on-card check 0x6F00; (built) no
+generator at 0x70, or no P-256 at 0x73 with P1 = 0x01, 0x6A81. The applet ignores its install
+parameters, implements no Shareable interface and is not multiselectable. (Built) 0x71 ends an open
+signing session even when it then refuses (no tree owed): the leaf reserved in it is lost.
 
 ## 3. State safety
 
@@ -167,6 +171,9 @@ someone forge for that leaf. So before release the card verifies its own one-tim
 computes the candidate one-time public key from Q and the signature, hashes the leaf, and
 compares it with the leaf node stored at tree time. At the top level it does the same against the
 stored top leaf. A mismatch releases nothing, wipes the signature buffer and leaves the leaf used.
+(Built) Q with its checksum is kept twice: the signing reads one copy, the check reads the other
+and first requires the two to be equal, so a change to either between the hash and the check is
+caught. A fault inside the message hash itself is not.
 This roughly doubles the signing time. It narrows the fault risk; it is not a claim of fault
 resistance, and no power, electromagnetic or fault-injection testing is in scope.
 
@@ -211,7 +218,13 @@ reports what is actually free.
 
 - The applet's source for the card is `src/`. No method in it takes a seed, I, C or index from
   the caller or writes them from command data; the overridable hooks return generated or
-  constant values only: the random draw, and the parameter set of each level.
+  constant values only: the random draw, and the parameter set of each level. (Built) The hooks
+  are package-private, so only a class in the applet's own package can override them, and the
+  card's package holds `LmsApplet` alone. The draw hook comes with the generator's choice
+  (`generatorReady`, `generatorId`). A third hook marks named test points (`tear`, `fault`):
+  it does nothing in the card build; the desk subclass throws at an armed point (a card pull),
+  changes one byte at an armed fault point, and saves the persistent state at the points just
+  before each transaction to model the card's rollback, which jCardSim 2.2.2 lacks.
 - The known-answer test is a subclass in `desk/` (`LmsKatApplet`), compiled only into the desk
   tests in jCardSim. Its random hook replays RFC 8554 Test Case 2's values in the order the
   applet asks for random bytes (the top SEED and I; then for each bottom tree its SEED, I and C;
@@ -235,7 +248,10 @@ RFC 9421, not this test's. If the LMS check fails, 0x77 gives nothing.
 ## 6. Tests
 
 At the desk (jCardSim), with a desk-only tear hook that throws at a named point; the test then
-resets the simulator:
+resets the simulator. (Built) jCardSim 2.2.2 neither clears transient memory on a reset or
+deselect nor rolls back an open transaction, so the desk models both (`DeskCard`) and the canary
+(test 11) checks the model; it has no ECDSA with SHA-256 (the P-256 path is tested on the card
+only) and no second logical channel (test 8's last case is left to the card).
 
 1. **RFC 8554 Test Case 2, byte for byte:** the public key and the signature of the RFC's message.
 2. **Verifiers:** this project's verifier and Bouncy Castle's both accept Test Cases 1 and 2 and

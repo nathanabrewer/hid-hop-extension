@@ -14,6 +14,12 @@ run at the desk only, against the applet in jCardSim (`run-desk-tests.sh`).
 - Loading and installing go through an owner-run dialog. It shows the SHA-256 of the file it
   loads, which must equal the recorded one.
 - Nothing permanent: no key change, no lock, no SECURED state.
+- **Who touches the card.** The card and the reader belong to the project's bench process. Either
+  the bench runs the four lines below, or it lends the card and reader for this sitting and gets
+  them back with the card blank. The record says which.
+- **Where things are kept.** The ledger and the sitting record (test keys and test signatures
+  only) are kept outside the repository, not in Git. Only a summary goes into the repository.
+  Nothing about this applet is described as seen on a card until that record exists.
 
 ## The run
 

@@ -76,4 +76,7 @@ cp "$cap" "$out_dir/hidhop-lms-card.cap"
 cp "$jca" "$out_dir/hidhop-lms-card.jca"
 echo "CAP: $out_dir/hidhop-lms-card.cap ($(wc -c < "$out_dir/hidhop-lms-card.cap" | tr -d ' ') bytes)"
 echo "package AID $PKG_AID, applet AID $APPLET_AID, version $VERSION, target $TARGET"
-shasum -a 256 "$out_dir/hidhop-lms-card.cap"
+# The hash is kept beside the CAP: the sitting records it, and the load dialog shows the hash of
+# the file it loads, which must equal the recorded one.
+(cd "$out_dir" && shasum -a 256 hidhop-lms-card.cap > hidhop-lms-card.cap.sha256)
+cat "$out_dir/hidhop-lms-card.cap.sha256"

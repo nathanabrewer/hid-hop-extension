@@ -72,22 +72,32 @@ What the simulator can't show, left to the card sitting:
 - It doesn't clear transient memory on a reset or a deselect, and doesn't roll back a transaction a
   tear left open. `DeskCard` does what a card does there (the applet saves its persistent state at
   a named point just before each transaction; a reset with one open puts it back), and the canary
-  checks that model before any test relies on it. A card does this itself; the card pulls at the
-  sitting are what test it there.
+  checks that model before any test relies on it. A card does this itself, by the JCRE
+  specification. Card pulls by hand at a sitting land almost always in hashing, not inside a write
+  or a commit: they show that no session survives a pull and no leaf repeats, not that a write is
+  atomic or a transaction rolls back.
 - It has no second logical channel.
 
 ## On a card
 
 `build-cap.sh` compiles `src/` only, converts it without the optional `int` type, checks the CAP
 with Oracle's off-card verifier, then checks the listing (`check-listing.sh`): the package holds
-`LmsApplet` and nothing else, no desk class, and `next` is written only in key generation and in
-0x73. It prints the CAP's SHA-256, which the owner-run load dialog shows.
+`LmsApplet` and nothing else, no desk class; `next` is written only in key generation and in
+0x73, and `currentTree`, `bottomTree` and `keyState` only where DESIGN.md says; the tear and fault
+points are empty and the draw is the generator's. It writes the CAP's SHA-256 to
+`hidhop-lms-card.cap.sha256` beside the CAP; the sitting records it, and the owner-run load dialog
+must show the same hash.
 
 ```sh
 JCDK_HOME=/path/to/java_card_devkit_tools ./build-cap.sh <output directory>
 ```
 
 Package AID F0 48 49 44 48 4F 50 4C 4D ("HIDHOPLM" after F0), applet AID the same with 01.
+
+The applet assumes an APDU buffer of at least 245 bytes: 0x74 takes up to 240 bytes of message at
+a time and 0x76 answers up to 240. It has no extended length. On a smaller buffer 0x74 is refused
+(and its leaf stays used) and 0x76 fails, so nothing unsafe follows, but the sitting checks the
+size on the card and reader used.
 
 A card sitting follows DESIGN.md section 6: key generation and signing times, every signature
 checked by both verifiers, card pulls by hand during each kind of command, and the applet deleted

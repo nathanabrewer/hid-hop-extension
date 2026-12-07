@@ -39,8 +39,8 @@ SP 800-208 and the Java Card Runtime Environment specification), not observed.
 
 Why these:
 
-- **SHA-256** is the card's own hash (measured 1.94 ms per 64-byte block on this card,
-  2026-12-06); it has no SHA-3 or SHAKE, so the SHAKE parameter sets would run in applet code,
+- **SHA-256** is the card's own hash (1.94 ms per 64-byte block on a blank card of this kind,
+  contactless, in `pq-desk`'s first card run of 2026-12-06: `applets/pq-desk/README.md`); it has no SHA-3 or SHAKE, so the SHAKE parameter sets would run in applet code,
   as Keccak does in `pq-desk` at about 190 ms a permutation.
 - **n = 32** rather than the 192-bit SHA-256 sets: RFC 8554's test vectors and the common
   verifiers use n = 32. n = 24 would cut the signature by about a quarter; a later option.
@@ -105,8 +105,10 @@ twice.
   old or the new value: either the leaf was not taken and nothing was done with it, or it was
   taken and is never offered again. This is SP 800-208's rule: the incremented index is stored
   before a signature is exported or another request is accepted.
-- **The session** is transient (clear-on-deselect, so a reset or a deselect ends it; if the card
-  only allows clear-on-reset for these arrays, `select()` wipes it). Its state byte is 0 for "no
+- **The session** is transient (clear-on-deselect, so a reset or a deselect ends it; `select()`
+  and `deselect()` also end it). The transient arrays are made at install: a card that refused
+  clear-on-deselect arrays there would refuse the install, so the applet never runs without them
+  (there is no clear-on-reset fallback). Its state byte is 0 for "no
   session", because transient memory reads 0 after a reset and leaf 0 is a real leaf. States:
   NONE, BEGUN, CONSUMED, READABLE.
 - **0x74** adds message bytes to Q's hash (and to the P-256 signature when asked). Any exception
@@ -171,6 +173,9 @@ someone forge for that leaf. So before release the card verifies its own one-tim
 computes the candidate one-time public key from Q and the signature, hashes the leaf, and
 compares it with the leaf node stored at tree time. At the top level it does the same against the
 stored top leaf. A mismatch releases nothing, wipes the signature buffer and leaves the leaf used.
+(Built) At the top level the buffer is cleared at the end of every 0x71 step, the refused one
+included; the desk checks it is all zero after each kind of step and after a refused root
+signature.
 (Built) Q with its checksum is kept twice: the signing reads one copy, the check reads the other
 and first requires the two to be equal, so a change to either between the hash and the check is
 caught. A fault inside the message hash itself is not.
@@ -198,21 +203,30 @@ an old seed with a reset `next`.
 
 ### 3.6 The random generator
 
-`RandomData.ALG_KEYGENERATION` (the card offers it, per the capability test of 2026-12-06), or
+`RandomData.ALG_KEYGENERATION` (a blank card of this kind accepted it in `pq-desk`'s algorithm
+sweep, 2026-12-06: `applets/pq-desk/README.md`), or
 `ALG_TRNG` if that is missing. If neither is there, key generation is refused: no fall back to a
 pseudo-random or fast generator, and `setSeed` is never called. 0x78 names the one in use.
 
 ### 3.7 Where the signature is held
 
 The one-time signature of the leaf being used (type, C and the 67 chain ends: 2,180 bytes) is
-built in a transient buffer that holds nothing else. Everything else in an HSS signature is
-public and persistent: the stored top signature and tree public key, and the path nodes from the
-node store. 0x76 serves bytes 0 to 4,755 of the HSS signature assembled from those parts: it
-refuses an offset at or past 4,756 and cuts the length at the end (in arithmetic that can't
-overflow a signed short). Private elements, chain values, Q and copies of SEED_j live in transient
-memory only and are wiped after use. RAM budget: about 2,400 bytes (the 2,180-byte buffer, Q,
-the session record, a 64-byte hash input), against 3,990 bytes free on the blank card; 0x78
-reports what is actually free.
+built in a transient buffer, the one 0x76 reads; for a tree's root signature it first holds the
+bottom tree's public key that the signature covers, which is public. Newly drawn SEED, I and C
+(at 0x70 and at a tree's draw step) go into a separate 80-byte transient buffer that 0x76 never
+reads, wiped once they are stored, whatever happens (a `finally`). Every 0x71 step ends by
+clearing the signature buffer. Everything else in an HSS signature is public and persistent: the
+stored top signature and tree public key, and the path nodes from the node store. 0x76 serves
+bytes 0 to 4,755 of the HSS signature assembled from those parts: it refuses an offset at or past
+4,756 and cuts the length at the end (in arithmetic that can't overflow a signed short). Private
+elements, chain values and Q live in transient memory only and are wiped after use.
+
+RAM budget: 2,585 bytes in ten clear-on-deselect arrays (the 2,180-byte buffer; 80 for drawn
+seeds; 55 and 56 of hash inputs; 32 of hash output and 32 for the stored leaf read back; 34 and 34
+for the two copies of Q with its checksum; 10 for the session; 72 for the P-256 signature), plus
+what the card's own digest, signature and key objects take. A blank card of this kind had 3,984
+bytes of clear-on-deselect memory free (`pq-desk`'s first card run); 0x78 reports what is free
+once the applet is installed.
 
 ## 4. Known-answer tests stay off the card
 
@@ -234,8 +248,11 @@ reports what is actually free.
   short holds: the desk build stops its key at 32,767 signatures, far beyond the 101 the test
   needs.
 - `build-cap.sh` compiles `src/` only, then checks the converter's listing: the expected class
-  list, no class from `desk/`, the two write sites of `next`. The CAP's SHA-256 is recorded at
-  build and shown in the owner-run load dialog.
+  list, no class from `desk/`, the two write sites of `next`; (built) the write sites of
+  `currentTree`, `bottomTree` and `keyState`; and the hook bodies (tear and fault points empty,
+  the draw the generator's only, H5 and W4 constant). The CAP's SHA-256 is written to a file
+  beside the CAP at build, kept in the sitting record, and must equal the hash the owner-run
+  load dialog shows.
 - The card build has only H5 and W4 at both levels. The code is generic in h and w.
 
 ## 5. Two independent signatures over one message (P-256 and LMS)
@@ -259,8 +276,9 @@ only) and no second logical channel (test 8's last case is left to the card).
 3. **Tear points in 0x73:** before the write, after it, after the session record, after C.
 4. **Tear points in 0x75:** at entry, mid-chains, after the check, after READABLE; then 0x75
    again without 0x73, refused every time; the same with an injected exception and no reset.
-5. **Tear points in 0x70:** after GENERATING, inside the transaction, after the commit, during
-   P-256; after each, 0x71, 0x72 and 0x73 behave as section 3.5 says, and no old seed ever pairs
+5. **Tear points in 0x70:** after GENERATING, inside the transaction, after the commit, after
+   P-256 (that one on the card only: the simulator has no P-256, so at the desk it is the same
+   point as after GENERATING); after each, 0x71, 0x72 and 0x73 behave as section 3.5 says, and no old seed ever pairs
    with a lower `next`.
 6. **Tear points in 0x71:** mid-node, between a node and the progress count, before and after
    the top signature, mid-store of it, before and after `currentTree`; the result is

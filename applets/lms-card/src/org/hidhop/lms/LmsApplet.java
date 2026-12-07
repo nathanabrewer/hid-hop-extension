@@ -199,7 +199,9 @@ public class LmsApplet extends Applet {
 
     // ---- transient
     private final byte[] session;       // [0] state [1] P-256 asked [2..4) leaf [4..8) u32str(bottom leaf) [8..10) P-256 length
-    private final byte[] otsSig;        // type || C || y[0..p): the one-time signature being made, nothing else
+    private final byte[] otsSig;        // type || C || y[0..p): the one-time signature being made (0x76 reads it); for a
+                                        // tree's root signature, first the bottom tree's public key it signs
+    private final byte[] seeds;         // SEED || I || C as drawn, until stored (80 bytes); 0x76 never reads it
     private final byte[] scratch;       // I || u32str(q) || u16str(i) || u8str(j) || tmp: one chain hash input (55 bytes)
     private final byte[] hashIn;        // other hash inputs (up to 54 bytes)
     private final byte[] tmp;           // a 32-byte hash output
@@ -256,6 +258,7 @@ public class LmsApplet extends Applet {
         session = JCSystem.makeTransientByteArray((short) 10, JCSystem.CLEAR_ON_DESELECT);
         short big = otsLen[0] > otsLen[1] ? otsLen[0] : otsLen[1];
         otsSig = JCSystem.makeTransientByteArray(big, JCSystem.CLEAR_ON_DESELECT);
+        seeds = JCSystem.makeTransientByteArray((short) (N + 16 + N), JCSystem.CLEAR_ON_DESELECT);
         scratch = JCSystem.makeTransientByteArray((short) 55, JCSystem.CLEAR_ON_DESELECT);
         hashIn = JCSystem.makeTransientByteArray((short) 56, JCSystem.CLEAR_ON_DESELECT);
         tmp = JCSystem.makeTransientByteArray(N, JCSystem.CLEAR_ON_DESELECT);
@@ -391,12 +394,12 @@ public class LmsApplet extends Applet {
         }
         tear(T_KEYGEN_AFTER_P256);
         try {
-            draw(otsSig, (short) 0, N, DRAW_TOP_SEED);
-            draw(otsSig, N, (short) 16, DRAW_TOP_I);
+            draw(seeds, (short) 0, N, DRAW_TOP_SEED);
+            draw(seeds, N, (short) 16, DRAW_TOP_I);
             tear(T_KEYGEN_BEFORE_TRANSACTION);
             JCSystem.beginTransaction();
-            Util.arrayCopy(otsSig, (short) 0, topSeed, (short) 0, N);
-            Util.arrayCopy(otsSig, N, topI, (short) 0, (short) 16);
+            Util.arrayCopy(seeds, (short) 0, topSeed, (short) 0, N);
+            Util.arrayCopy(seeds, N, topI, (short) 0, (short) 16);
             next = 0;
             currentTree = -1;
             bottomTree = -1;
@@ -406,7 +409,7 @@ public class LmsApplet extends Applet {
             keyState = KEY_SEEDED;
             JCSystem.commitTransaction();
         } finally {
-            Util.arrayFillNonAtomic(otsSig, (short) 0, (short) otsSig.length, (byte) 0);
+            Util.arrayFillNonAtomic(seeds, (short) 0, (short) seeds.length, (byte) 0);
         }
         tear(T_KEYGEN_AFTER_COMMIT);
     }
@@ -448,6 +451,9 @@ public class LmsApplet extends Applet {
                 signTree(j);
             }
         } finally {
+            // A root signature (made, or refused by its check) is in otsSig: 0x76 reads that
+            // buffer, so nothing a tree step put there stays.
+            Util.arrayFillNonAtomic(otsSig, (short) 0, (short) otsSig.length, (byte) 0);
             wipeWork();
         }
         short len = progress(buf, (short) 0);
@@ -473,19 +479,23 @@ public class LmsApplet extends Applet {
 
     /** New SEED, I and top randomizer for bottom tree j, stored in one transaction with the tree's number. */
     private void drawTree(short j) {
-        draw(otsSig, (short) 0, N, DRAW_TREE_SEED);
-        draw(otsSig, N, (short) 16, DRAW_TREE_I);
-        draw(otsSig, (short) (N + 16), N, DRAW_TREE_C);
-        tear(T_TREE_DRAWN);
-        tear(T_TREE_BEFORE_DRAW_TRANSACTION);
-        JCSystem.beginTransaction();
-        Util.arrayCopy(otsSig, (short) 0, bottomSeed, (short) 0, N);
-        Util.arrayCopy(otsSig, N, bottomI, (short) 0, (short) 16);
-        Util.arrayCopy(otsSig, (short) (N + 16), bottomC, (short) 0, N);
-        bottomProgress = 0;
-        tear(T_TREE_IN_DRAW_TRANSACTION);
-        bottomTree = j;
-        JCSystem.commitTransaction();
+        try {
+            draw(seeds, (short) 0, N, DRAW_TREE_SEED);
+            draw(seeds, N, (short) 16, DRAW_TREE_I);
+            draw(seeds, (short) (N + 16), N, DRAW_TREE_C);
+            tear(T_TREE_DRAWN);
+            tear(T_TREE_BEFORE_DRAW_TRANSACTION);
+            JCSystem.beginTransaction();
+            Util.arrayCopy(seeds, (short) 0, bottomSeed, (short) 0, N);
+            Util.arrayCopy(seeds, N, bottomI, (short) 0, (short) 16);
+            Util.arrayCopy(seeds, (short) (N + 16), bottomC, (short) 0, N);
+            bottomProgress = 0;
+            tear(T_TREE_IN_DRAW_TRANSACTION);
+            bottomTree = j;
+            JCSystem.commitTransaction();
+        } finally {
+            Util.arrayFillNonAtomic(seeds, (short) 0, (short) seeds.length, (byte) 0);
+        }
     }
 
     /**
@@ -1008,6 +1018,7 @@ public class LmsApplet extends Applet {
 
     /** Wipes what held private elements, chain values, seeds and Q. */
     private void wipeWork() {
+        Util.arrayFillNonAtomic(seeds, (short) 0, (short) seeds.length, (byte) 0);
         Util.arrayFillNonAtomic(scratch, (short) 0, (short) scratch.length, (byte) 0);
         Util.arrayFillNonAtomic(hashIn, (short) 0, (short) hashIn.length, (byte) 0);
         Util.arrayFillNonAtomic(tmp, (short) 0, N, (byte) 0);

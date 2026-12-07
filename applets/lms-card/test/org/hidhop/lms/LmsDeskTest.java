@@ -444,6 +444,52 @@ public final class LmsDeskTest {
         }
     }
 
+    /**
+     * The buffer 0x76 reads and the buffer seeds are drawn into hold nothing
+     * after key generation and after every kind of 0x71 step (a leaf, a draw,
+     * a root signature), and after a root signature its check refused.
+     */
+    static void wipes() {
+        LmsDeskApplet.seed = Arrays.copyOf(new byte[] {7, 0x5e, 0x5e}, 32);
+        LmsDeskApplet.arm((byte) 0, 0);
+        LmsDeskApplet.armFault((byte) 0, 0);
+        install(LmsDeskApplet.class);
+        ok(0x70, 0, 0, null);
+        boolean clean = allZero((byte[]) field("otsSig")) && allZero((byte[]) field("seeds"));
+        int steps = 0;
+        while (status().owed != 0) {
+            ok(0x71, 1, 0, null);
+            steps++;
+            clean &= allZero((byte[]) field("otsSig")) && allZero((byte[]) field("seeds"));
+        }
+        check("after 0x70 and each of " + steps + " single 0x71 steps (top leaves, the draw, bottom leaves, the root "
+                + "signature): the 0x76 buffer and the seed buffer are all zero", clean && steps == 32 + 1 + 32 + 1, steps);
+
+        Ledger l = new Ledger(publicKey());
+        for (int k = 0; k < 32; k++) {
+            signRecord(l, 5000 + k);
+        }
+        Status s = status();
+        ok(0x71, 1, 0, null);
+        boolean drawClean = allZero((byte[]) field("otsSig")) && allZero((byte[]) field("seeds"));
+        Status d = status();
+        check("after the step that draws bottom tree 1's SEED, I and C: both buffers all zero",
+                s.owed == 2 && s.tree == 1 && d.bottomTree == 1 && drawClean, List.of(s, d.bottomTree));
+        while (status().progress < 32) {
+            ok(0x71, 8, 0, null);
+        }
+        LmsDeskApplet.armFault(LmsApplet.F_LEAF, 0);
+        int refused = sw(raw(0x71, 1, 0, null, 0));
+        boolean refusedClean = allZero((byte[]) field("otsSig")) && allZero((byte[]) field("seeds"));
+        Status after = status();
+        check("a root signature refused by its check (6F00): both buffers all zero, tree 1 still owed and not current",
+                refused == CHECK_FAILED && refusedClean && after.owed == 2 && after.currentTree == 0,
+                List.of(Integer.toHexString(refused), refusedClean, after));
+        buildAll(1);
+        signRecord(l, 5100);
+        l.report("the key whose buffers were checked");
+    }
+
     /** Sessions (6.8) and 0x76 bounds (6.10), and the P-256 path the simulator lacks. */
     static void sessions(Ledger l) {
         ok(0x73, 0, 0, null);
@@ -703,6 +749,7 @@ public final class LmsDeskTest {
             faults(l);
             sessions(l);
             l.report("tears, faults and sessions on one key");
+            wipes();
             tearsInKeygen();
             tearsInTrees();
             boundaries();

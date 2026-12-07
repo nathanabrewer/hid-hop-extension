@@ -210,6 +210,7 @@ the tests. Times are measured on the computer, per command, so they include the 
 | RSA-2048 key generation / sign | 2.90 s median (5.0 s max) / 116 ms median, verified by the JDK |
 | AES-256 ECB or CBC, 240 bytes / AES-CMAC, 100 bytes | about 22 / 14.5 ms per command, mostly the link; known answers matched |
 | SHA-256 on the card | 1.94 ms per 64-byte block (slope over 120 commands) |
+| Random generators the card accepted (algorithm sweep) | `RandomData` KEYGENERATION, TRNG, SECURE_RANDOM, PRESEEDED_DRBG, FAST, PSEUDO_RANDOM |
 | Not on the card | SHA-3 (so Keccak runs in applet code), HMAC, XDH key agreement |
 
 In the algorithm sweep, run last, several types the earlier tests had already used (AES-CBC,
